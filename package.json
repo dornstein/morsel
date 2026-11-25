@@ -1,0 +1,16 @@
+{
+  "name": "morsel",
+  "version": "0.1.0",
+  "description": "Live mini-apps (Morsels) rendered inline in VS Code chat",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "zod": "^4.6.7"
+  }
+}

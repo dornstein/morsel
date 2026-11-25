@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Morsel</title>
+<style>
+	html, body { margin: 0; background: transparent; }
+	body {
+		color: var(--color-text-primary);
+		font-family: var(--font-sans);
+		font-size: var(--font-text-md-size, 13px);
+	}
+	#morsel-status { padding: 12px; color: var(--color-text-secondary); }
+	#morsel-error {
+		margin: 8px 12px;
+		padding: 6px 8px;
+		border-left: 3px solid var(--color-border-danger, #c33);
+		color: var(--color-text-danger, #c33);
+		font-family: var(--font-mono);
+		font-size: var(--font-text-sm-size, 11px);
+		white-space: pre-wrap;
+	}
+</style>
+<script>
+(() => {
+	// Speaks the MCP Apps postMessage protocol with the chat host, then renders the
+	// HTML that the model passed to the show_morsel tool.
+	const PROTOCOL_VERSION = '2026-01-26';
+	const pending = new Map();
+	let nextId = 1;
+	let rendered = false;
+
+	const send = message => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+	const notify = (method, params) => send({ method, params });
+	const request = (method, params) => new Promise((resolve, reject) => {
+		const id = nextId++;
+		pending.set(id, { resolve, reject });
+		send({ id, method, params });
+	});
+
+	const log = (level, data) => notify('notifications/message', { level, logger: 'morsel', data });
+
+	// Lets Morsel code run VS Code tools. The Morsel server's call_tool passes each call to
+	// the Morsel extension, which runs it with VS Code's normal approval for that tool.
+	window.morsel = Object.freeze({
+		async callTool(name, input = {}) {
+			const result = await request('tools/call', { name: 'call_tool', arguments: { tool: name, input } });
+			const text = (result?.content ?? [])
+				.filter(part => part.type === 'text')
+				.map(part => part.text)
+				.join('\n');
+			if (result?.isError) {
+				throw new Error(text || `${name} failed.`);
+			}
+			return text;
+		},
+	});
+
+	function showError(text) {
+		let box = document.getElementById('morsel-error');
+		if (!box) {
+			box = document.createElement('div');
+			box.id = 'morsel-error';
+			document.body.appendChild(box);
+		}
+		box.textContent = text;
+	}
+
+	function applyHostContext(context) {
+		const root = document.documentElement;
+		for (const [name, value] of Object.entries(context?.styles?.variables ?? {})) {
+			if (value) {
+				root.style.setProperty(name, value);
+			}
+		}
+		if (context?.theme) {
+			root.style.colorScheme = context.theme;
+			root.dataset.theme = context.theme;
+		}
+	}
+
+	function reportSize() {
+		let queued = false;
+		let lastWidth = 0;
+		let lastHeight = 0;
+		const measure = () => {
+			if (queued) {
+				return;
+			}
+			queued = true;
+			requestAnimationFrame(() => {
+				queued = false;
+				const root = document.documentElement;
+				const previous = root.style.height;
+				root.style.height = 'max-content';
+				const height = Math.ceil(root.getBoundingClientRect().height);
+				root.style.height = previous;
+				const width = Math.ceil(window.innerWidth);
+				if (width !== lastWidth || height !== lastHeight) {
+					lastWidth = width;
+					lastHeight = height;
+					notify('ui/notifications/size-changed', { width, height });
+				}
+			});
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(document.documentElement);
+		observer.observe(document.body);
+		measure();
+	}
+
+	// Scripts that arrive via DOMParser are inert, so each one is swapped for a fresh
+	// element, which runs when inserted.
+	function activate(script) {
+		const fresh = document.createElement('script');
+		for (const { name, value } of script.attributes) {
+			fresh.setAttribute(name, value);
+		}
+		fresh.async = false;
+		fresh.textContent = script.textContent;
+		script.replaceWith(fresh);
+	}
+
+	function render(args) {
+		if (rendered) {
+			return;
+		}
+		rendered = true;
+		document.getElementById('morsel-status')?.remove();
+
+		const html = typeof args?.html === 'string' ? args.html : '';
+		if (!html.trim()) {
+			showError('This Morsel has no HTML to show.');
+			return;
+		}
+		if (typeof args.title === 'string') {
+			document.title = args.title;
+		}
+
+		const parsed = new DOMParser().parseFromString(html, 'text/html');
+		const scripts = [...parsed.querySelectorAll('script')];
+		for (const node of [...parsed.head.childNodes]) {
+			if (node.nodeName === 'STYLE' || node.nodeName === 'LINK' || node.nodeName === 'SCRIPT') {
+				document.head.appendChild(document.adoptNode(node));
+			}
+		}
+		for (const { name, value } of parsed.body.attributes) {
+			document.body.setAttribute(name, value);
+		}
+		document.body.append(...[...parsed.body.childNodes].map(node => document.adoptNode(node)));
+		scripts.forEach(activate);
+
+		// The page finished loading before the Morsel arrived, so replay the load events
+		// for Morsel code that waits on them. DOMContentLoaded is fired on the document
+		// without bubbling so it never reaches the window, where the VS Code webview host
+		// listens for it.
+		document.dispatchEvent(new Event('DOMContentLoaded'));
+		window.dispatchEvent(new Event('load'));
+	}
+
+	window.addEventListener('error', event => {
+		const text = event.message || String(event.error);
+		showError(text);
+		log('error', text);
+	});
+
+	window.addEventListener('unhandledrejection', event => {
+		const text = event.reason?.message ?? String(event.reason);
+		showError(text);
+		log('error', text);
+	});
+
+	window.addEventListener('message', event => {
+		if (event.source !== window.parent) {
+			return;
+		}
+		const message = event.data;
+		if (!message || message.jsonrpc !== '2.0') {
+			return;
+		}
+
+		if (message.id !== undefined && message.method === undefined) {
+			const waiter = pending.get(message.id);
+			if (waiter) {
+				pending.delete(message.id);
+				if (message.error) {
+					waiter.reject(new Error(message.error.message));
+				} else {
+					waiter.resolve(message.result);
+				}
+			}
+			return;
+		}
+
+		switch (message.method) {
+			case 'ui/notifications/tool-input':
+				render(message.params?.arguments);
+				break;
+			case 'ui/notifications/host-context-changed':
+				applyHostContext(message.params);
+				break;
+			default:
+				// Answer host requests that need no action (ping, ui/resource-teardown).
+				if (message.id !== undefined) {
+					send({ id: message.id, result: {} });
+				}
+		}
+	});
+
+	async function connect() {
+		try {
+			const result = await request('ui/initialize', {
+				appInfo: { name: 'morsel', title: 'Morsel', version: '0.1.0' },
+				appCapabilities: {},
+				protocolVersion: PROTOCOL_VERSION,
+			});
+			applyHostContext(result?.hostContext);
+			notify('ui/notifications/initialized', {});
+			reportSize();
+		} catch (error) {
+			showError(`Couldn't connect to the chat host: ${error.message}`);
+		}
+	}
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', connect, { once: true });
+	} else {
+		connect();
+	}
+})();
+</script>
+</head>
+<body>
+<div id="morsel-status">Preparing Morsel…</div>
+</body>
+</html>

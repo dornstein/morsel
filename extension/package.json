@@ -1,0 +1,20 @@
+{
+	"name": "morsel",
+	"displayName": "Morsel",
+	"description": "Lets Morsels in chat run VS Code tools, with VS Code's normal approvals.",
+	"version": "0.1.1",
+	"publisher": "local",
+	"license": "UNLICENSED",
+	"engines": {
+		"vscode": "^1.146.0"
+	},
+	"capabilities": {
+		"agentsWindow": {
+			"supported": true
+		}
+	},
+	"main": "./extension.js",
+	"activationEvents": [
+		"onStartupFinished"
+	]
+}
