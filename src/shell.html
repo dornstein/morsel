@@ -41,19 +41,65 @@
 
 	const log = (level, data) => notify('notifications/message', { level, logger: 'morsel', data });
 
-	// Lets Morsel code run VS Code tools. The Morsel server's call_tool passes each call to
-	// the Morsel extension, which runs it with VS Code's normal approval for that tool.
+	// VS Code keeps an app's frame running while it's scrolled out of view only if the app
+	// offers tools, so the shell offers this one to stop the Morsel restarting on scroll.
+	const STATUS_TOOL = {
+		name: 'morsel_status',
+		title: 'Morsel status',
+		description: 'Reports that a Morsel shown in this chat is running. Not needed for normal use.',
+		inputSchema: { type: 'object', properties: {} },
+	};
+
+	// Statuses whose Response must have no body.
+	const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
+
+	// Who this Morsel is, sent with each request so the Morsel panel can show it. The ID comes
+	// with the show_morsel result, which can arrive after the Morsel has started.
+	let morselTitle;
+	let setMorselId;
+	const morselId = new Promise(resolve => setMorselId = resolve);
+	const ID_WAIT_MS = 5_000;
+
+	// Lets Morsel code make web requests. The Morsel server's fetch tool passes each request to
+	// the Morsel extension, which sends it only if it's allowed.
 	window.morsel = Object.freeze({
-		async callTool(name, input = {}) {
-			const result = await request('tools/call', { name: 'call_tool', arguments: { tool: name, input } });
+		async fetch(url, options = {}) {
+			const { method = 'GET', headers, body } = options;
+			if (body != null && typeof body !== 'string') {
+				throw new TypeError('morsel.fetch only sends text bodies. Use JSON.stringify for JSON.');
+			}
+			const id = await Promise.race([morselId, new Promise(resolve => setTimeout(resolve, ID_WAIT_MS))]);
+			const result = await request('tools/call', {
+				name: 'fetch',
+				arguments: {
+					url: String(url),
+					method: String(method),
+					headers: Object.fromEntries(new Headers(headers ?? {})),
+					...(body != null && { body }),
+					from: {
+						...(typeof id === 'string' && { morsel: id }),
+						...(morselTitle && { title: morselTitle }),
+					},
+				},
+			});
 			const text = (result?.content ?? [])
 				.filter(part => part.type === 'text')
 				.map(part => part.text)
 				.join('\n');
 			if (result?.isError) {
-				throw new Error(text || `${name} failed.`);
+				throw new Error(text || 'morsel.fetch failed.');
 			}
-			return text;
+			const reply = JSON.parse(text);
+			const bytes = NULL_BODY_STATUSES.has(reply.status) ? null : Uint8Array.from(atob(reply.body), char => char.charCodeAt(0));
+			let response;
+			try {
+				response = new Response(bytes, { status: reply.status, statusText: reply.statusText, headers: reply.headers });
+			} catch {
+				// Some servers send a status text the Response constructor rejects.
+				response = new Response(bytes, { status: reply.status, headers: reply.headers });
+			}
+			Object.defineProperty(response, 'url', { value: reply.url });
+			return response;
 		},
 	});
 
@@ -66,6 +112,33 @@
 		}
 		box.textContent = text;
 	}
+
+	document.addEventListener('click', async event => {
+		if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) {
+			return;
+		}
+		const link = event.target.closest('a[href]');
+		const href = link?.getAttribute('href');
+		if (!href || href.startsWith('#') || link.hasAttribute('download')) {
+			return;
+		}
+		const url = new URL(link.href);
+		if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+			return;
+		}
+		// The sandbox can't open browser tabs; ask the host to handle the user's click.
+		event.preventDefault();
+		try {
+			const result = await request('ui/open-link', { url: url.href });
+			if (result?.isError) {
+				throw new Error('The chat host declined to open the link.');
+			}
+		} catch (error) {
+			const text = `Couldn't open ${url.href}: ${error.message}`;
+			showError(text);
+			log('error', text);
+		}
+	});
 
 	function applyHostContext(context) {
 		const root = document.documentElement;
@@ -136,6 +209,7 @@
 		}
 		if (typeof args.title === 'string') {
 			document.title = args.title;
+			morselTitle = args.title;
 		}
 
 		const parsed = new DOMParser().parseFromString(html, 'text/html');
@@ -197,8 +271,17 @@
 			case 'ui/notifications/tool-input':
 				render(message.params?.arguments);
 				break;
+			case 'ui/notifications/tool-result':
+				setMorselId(message.params?._meta?.['morsel/id']);
+				break;
 			case 'ui/notifications/host-context-changed':
 				applyHostContext(message.params);
+				break;
+			case 'tools/list':
+				send({ id: message.id, result: { tools: [STATUS_TOOL] } });
+				break;
+			case 'tools/call':
+				send({ id: message.id, result: { content: [{ type: 'text', text: `Morsel "${document.title}" is running.` }] } });
 				break;
 			default:
 				// Answer host requests that need no action (ping, ui/resource-teardown).
@@ -212,7 +295,7 @@
 		try {
 			const result = await request('ui/initialize', {
 				appInfo: { name: 'morsel', title: 'Morsel', version: '0.1.0' },
-				appCapabilities: {},
+				appCapabilities: { tools: {} },
 				protocolVersion: PROTOCOL_VERSION,
 			});
 			applyHostContext(result?.hostContext);
