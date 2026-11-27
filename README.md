@@ -14,7 +14,7 @@ The installed folder is self-contained, so you can also copy `dist/morsel` to an
 ## Design rules
 
 - Morsel stays generic. Nothing in Morsel's code or config is ever added for a particular Morsel, site or service.
-- Anything a Morsel does outside its own frame needs the user's approval. Today that means web requests, which the user approves in the Morsel canvas, once or from now on.
+- Anything a Morsel does outside its own frame needs the user's approval. Today that means web requests, which the user approves in a prompt in the Morsel, once or from now on.
 
 ## How it works
 
@@ -23,6 +23,7 @@ Morsel is a Copilot SDK extension. The Copilot runtime starts one copy of [exten
 - adds the Morsel MCP server to the chat;
 - gives each Morsel an ID;
 - checks the web requests that Morsels ask for, and sends the ones that are allowed;
+- tells each Morsel page which of its requests are waiting for the user's answer, and takes the answers;
 - provides the Morsel canvas.
 
 The extension starts the MCP server ([src/server.js](src/server.js), bundled as `server.mjs`) with the editor's own runtime (`process.execPath` with `ELECTRON_RUN_AS_NODE=1`), and passes it the extension's local pipe in `MORSEL_PIPE`.
@@ -32,12 +33,13 @@ The extension starts the MCP server ([src/server.js](src/server.js), bundled as 
 - Showing a Morsel takes two tool calls. `create_morsel({ title, html })` stores the Morsel and adds a tool for it, `show_morsel_<ID>`, which the model then calls to show it. A tool added during a reply can be called in the same reply.
 - Each Morsel's show tool is linked to its own MCP App page, `ui://morsel/<ID>`. The page tells the chat the Morsel's title, so VS Code names the Morsel's tab after it when it's pinned in a side view. The chat's tool row shows the show tool's title, which is also the Morsel's.
 - The added tools last as long as the server, which restarts when the chat is reopened or its extensions reload. `create_morsel({ morsel })`, with an ID from an earlier result, adds a Morsel's show tool back. Calling a show tool again shows that Morsel's latest version again at the end of the chat.
-- The server serves every Morsel's page from one resource template: [src/shell.html](src/shell.html) with the Morsel's ID and title built in. The chat shows that page in a sandboxed frame. The page performs the MCP Apps handshake, loads the Morsel's latest stored version, and runs it in a frame of its own inside the page with the editor theme applied. It keeps that frame as tall as the Morsel and reports its own height to the chat.
+- The server serves every Morsel's page from one resource template: [src/shell.html](src/shell.html) with the Morsel's ID and title built in. The chat shows that page in a sandboxed frame. The page performs the MCP Apps handshake, loads the Morsel's latest stored version, and runs it in a frame of its own inside the page with the editor theme applied. It reports its own height to the chat.
+- The Morsel's frame is sandboxed with the permissions VS Code gives the page, except `allow-same-origin`, so the Morsel's code runs in an origin of its own and can't reach the page, the chat host or other Morsels. A short script that runs before the Morsel's own passes everything else as messages to the page: `morsel.fetch` requests and their responses, link clicks, errors, the Morsel's height (the page sizes the frame to it) and theme changes. The page checks every message from the frame. Browser storage such as `localStorage` isn't available in an origin of its own.
 - Morsels shown with the earlier `show_morsel` tool still show when their chat is reopened. The server still serves that tool's shared page, `ui://morsel/shell.html`, which learns the Morsel's ID from the tool call, or shows the HTML it was passed if the Morsel isn't stored. Their pinned tabs are named "Morsel".
 - The page also offers the chat one tool of its own, `morsel_status`, which only reports that the Morsel is running. VS Code keeps a Morsel running while it's scrolled out of view only if its page offers a tool; otherwise the Morsel restarts each time it scrolls back into view. VS Code adds this tool to the model's tool list.
 - `create_morsel` and the show tools are marked read-only, so they run without a confirmation prompt. The frame has no direct network access.
 - Clicking an http or https link asks the chat host to open it in the browser through MCP Apps' `ui/open-link` request, subject to the host's approval. Plain links work, including links inserted by a Morsel's script; no `window.open` is needed. A denied or failed request shows an error in the Morsel.
-- `create_morsel` asks the extension for the Morsel's ID and returns it in the result text so the model can refer to it later. The page sends the ID, with the Morsel's title, with each request. A new Morsel's ID is an HMAC-SHA256 of its HTML, keyed with a random key kept in `~/.copilot/morsel/morsel-id.key`, so the same HTML gets the same ID in every chat and a Morsel can't work out another chat's IDs.
+- `create_morsel` asks the extension for the Morsel's ID and returns it in the result text so the model can refer to it later. The page sends the ID, with the Morsel's title, with each request; the Morsel's code can't change it. A new Morsel's ID is an HMAC-SHA256 of its HTML, keyed with a random key kept in `~/.copilot/morsel/morsel-id.key`, so the same HTML gets the same ID in every chat and a Morsel can't work out another chat's IDs.
 
 ### Updating a Morsel
 
@@ -52,7 +54,7 @@ The extension starts the MCP server ([src/server.js](src/server.js), bundled as 
 
 A Morsel's script gets data from the web with `const response = await morsel.fetch(url, options)`. It takes an absolute http or https URL and the usual `method`, `headers` and text `body` options, and resolves with a standard `Response`.
 
-1. `morsel.fetch` asks the chat to call the server's `fetch` tool. Only Morsel pages can call it; the model can't.
+1. `morsel.fetch` sends the request to the Morsel's page, which asks the chat to call the server's `fetch` tool with the Morsel's ID and its frame's ID. Only Morsel pages can call it; the model can't.
 2. The server passes the request over the pipe to the extension of the same chat.
 3. The extension's request manager ([extension/requests.mjs](extension/requests.mjs)) has the web classifier ([extension/web.mjs](extension/web.mjs)) check the request, then blocks it, sends it, or asks the user (see below).
 4. An allowed request is sent from the user's machine with Node's `http`/`https` modules, so CORS doesn't apply and no cookies or sign-ins are added. It connects only to the addresses the classifier checked, so a name can't be switched to a private address between the check and the request. Redirects aren't followed by themselves: each one is checked like a new request, up to 10.
@@ -71,7 +73,13 @@ The classifier gives each request one of these verdicts:
 
   For each remembered approval the user also chooses which Morsel it's for (this Morsel or any Morsel) and where (this chat or all chats).
 
-The canvas shows each request that needs an answer with **Allow once**, **Deny** and, for https, **Remember and allow**. It opens if it isn't showing; if the canvas the runtime lists as open doesn't load within a few seconds, the extension opens a new one. Identical requests waiting at the same time share one prompt, and remembering an approval also lets through other waiting requests it covers. The canvas is a separate page served by the extension, so a Morsel's own code can't answer the prompt.
+The Morsel's page shows each of its requests that needs an answer in a prompt above the Morsel, with **Allow once**, **Deny** and, for https, **Remember and allow**:
+
+- Each frame the page runs a Morsel version in gets a new random ID, which goes with the frame's requests. While its requests are in flight or a prompt is showing, the page calls `morsel_prompts`, a tool only Morsel pages can call. It returns the prompts that requests from that frame are waiting on, with a version number, and with that version waits up to 50 seconds for a change. The page sends the user's answer with `morsel_answer`, another tool only Morsel pages can call.
+- A newer version's frame doesn't show the prompts of an older one's requests, which go unanswered and time out.
+- Identical requests waiting at the same time share one prompt, shown in each frame that sent one, and remembering an approval also lets through other waiting requests it covers.
+- The prompt is on the page, outside the Morsel's frame, so the Morsel's code can't reach it or answer it.
+- No prompt opens anywhere else. A Morsel scrolled out of view still waits for an answer, and the trace shows its request as waiting for approval.
 
 Remembered approvals are shared by all chats and stored in `~/.copilot/morsel/grants.json`. Chats change the file one at a time (a lock folder next to it) and replace it whole, so a crash can't leave it half-written. If the file can't be read, no remembered approval applies and the user is asked.
 
@@ -83,14 +91,12 @@ Open the Morsel canvas beside the chat to see:
 - **Remembered**: all remembered approvals, with **Revoke** to remove one.
 - **Help**: how Morsels work, the request rules and the known risks.
 
-It also shows the prompt for each request that needs an answer (see above).
-
 The canvas's `trace` action returns the same trace entries to the model.
 
 ## Known risks
 
-- **Morsels in one chat can act for each other.** All Morsels in a chat share one web origin, so one Morsel can reach into another's page and send requests that claim to come from it. The canvas labels the sender as "Says it's from" and the trace records every request, but the claim can't be checked. Morsels in different chats are isolated from each other.
 - **WebRTC.** VS Code's sandbox for MCP Apps blocks a Morsel's own network requests but not WebRTC connections, so a hostile Morsel could send out data it has without asking. Morsel doesn't try to block this; the defence is not running hostile Morsels.
+- **Prompt timing.** A Morsel decides when it sends a request, so it can make its prompt appear just as the user is about to click where the prompt's buttons will be.
 
 ## Dependencies
 
@@ -116,6 +122,6 @@ All packages are installed from the npm feed configured in `~/.npmrc`.
 - An update made in another chat reaches a Morsel within about 50 seconds; one made in the same chat reaches it right away. If two chats update the same Morsel at the same moment, one change can be lost.
 - VS Code keeps only the Morsels in the latest response, plus the last 3 in the chat, running while they're scrolled out of view. Older Morsels restart when scrolled back into view.
 - VS Code shows Morsels only while `chat.mcp.apps.enabled` is on, which is the default.
-- Morsels can only make web requests. They can't read or write files.
+- Morsels can only make web requests. They can't read or write files, or use browser storage such as `localStorage`.
 - A NAT64 address (`64:ff9b::/96`) that embeds a private IPv4 address isn't blocked.
 - A remembered approval for "this chat" shows as "another chat" in the Remembered tab of other chats.

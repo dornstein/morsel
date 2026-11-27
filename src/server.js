@@ -28,8 +28,9 @@ Rules for the HTML:
 - Match the editor theme with these CSS variables: --color-text-primary, --color-text-secondary, --color-background-primary, --color-background-secondary, --color-border-primary, --color-text-success, --color-text-danger, --color-text-warning, --color-text-info, --font-sans, --font-mono, --border-radius-md. Leave the page background transparent.
 - The Morsel restarts from its initial state whenever the chat is reopened or the Morsel is updated.
 - Use ordinary <a href="https://..."> links to open web pages. The shell sends link clicks to the chat host to open in the browser, subject to its approval; don't use window.open.
+- The Morsel runs in a sandboxed frame with its own origin, so browser storage (localStorage, sessionStorage, IndexedDB, cookies) isn't available. Keep state in variables.
 
-To get data from the web, the Morsel's script calls \`await morsel.fetch(url, options)\` instead of fetch. It takes an absolute http or https URL and the usual fetch options method, headers and body (text only; use JSON.stringify for JSON), and resolves with a standard Response (ok, status, headers, text(), json(), blob()). The request is sent from the user's machine, so CORS doesn't apply, and no cookies or sign-ins are added. The user approves requests in the Morsel panel, either once or from now on for a URL, origin or site; each redirect is checked like a new request. Requests to this computer or a private network are always blocked. Plain http requests must be approved every time, so prefer https. morsel.fetch rejects with an Error when a request is blocked, denied or not answered. So make requests only when the Morsel loads or when the user acts, repeat them on a timer only when the user asks for live or refreshing data, and show loading and error states.
+To get data from the web, the Morsel's script calls \`await morsel.fetch(url, options)\` instead of fetch. It takes an absolute http or https URL and the usual fetch options method, headers and body (text only; use JSON.stringify for JSON), and resolves with a standard Response (ok, status, headers, text(), json(), blob()). The request is sent from the user's machine, so CORS doesn't apply, and no cookies or sign-ins are added. The user approves requests in a prompt shown in the Morsel, above its content, either once or from now on for a URL, origin or site; each redirect is checked like a new request. Requests to this computer or a private network are always blocked. Plain http requests must be approved every time, so prefer https. morsel.fetch rejects with an Error when a request is blocked, denied or not answered. So make requests only when the Morsel loads or when the user acts, repeat them on a timer only when the user asks for live or refreshing data, and show loading and error states.
 
 The result gives the Morsel's ID. To change a Morsel, call update_morsel with its ID rather than creating a new Morsel. To show a Morsel's latest version again, for example at the end of the chat, call its show_morsel_<ID> tool. If that tool isn't available, for example after the chat was reopened, call this tool with only \`morsel\` set to the ID to add it back.`;
 
@@ -188,8 +189,9 @@ function createServer() {
 		},
 	);
 
-	// Only Morsels can call this tool, through morsel.fetch. The Morsel extension's request
-	// manager blocks it, sends it, or asks the user in the Morsel panel.
+	// Only Morsel pages can call this tool, for morsel.fetch. The Morsel extension's request
+	// manager blocks the request, sends it, or holds it until the user answers its prompt in the
+	// Morsel frame that sent it.
 	registerAppTool(
 		server,
 		'fetch',
@@ -204,7 +206,8 @@ function createServer() {
 				from: z.object({
 					morsel: z.string().optional().describe('ID of the Morsel sending the request.'),
 					title: z.string().optional().describe('Title of the Morsel sending the request.'),
-				}).optional().describe('Which Morsel says it is sending the request.'),
+				}).optional().describe('Which Morsel is sending the request.'),
+				caller: z.string().optional().describe('ID of the Morsel frame sending the request, which shows its prompt if it needs an answer.'),
 			}),
 			_meta: { ui: { visibility: ['app'] } },
 		},
@@ -212,6 +215,56 @@ function createServer() {
 			try {
 				const response = await askExtension({ op: 'fetch', ...request }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: JSON.stringify(response) }] };
+			} catch (error) {
+				return failed(error.message);
+			}
+		},
+	);
+
+	// Only Morsel pages can call these two tools. While its frame has requests in flight, a
+	// page watches for the prompts they wait on, shows them, and sends the user's answers.
+	registerAppTool(
+		server,
+		'morsel_prompts',
+		{
+			title: 'Get a Morsel frame\'s requests waiting for an answer',
+			description: 'Used only by Morsels: returns, as JSON, the prompts that requests from one Morsel frame are waiting on, and their version. With `version` and `wait`, waits up to 50 seconds for them to change from that version.',
+			inputSchema: z.object({
+				caller: z.string().describe('ID of the Morsel frame.'),
+				version: z.number().int().min(0).optional().describe('Version the Morsel page has.'),
+				wait: z.boolean().optional().describe('Wait for a change from `version`.'),
+			}),
+			_meta: { ui: { visibility: ['app'] } },
+		},
+		async ({ caller, version, wait }, ctx) => {
+			try {
+				const latest = await askExtension({ op: 'prompts', caller, version, wait: wait === true }, ctx.mcpReq.signal);
+				return { content: [{ type: 'text', text: JSON.stringify(latest) }] };
+			} catch (error) {
+				return failed(error.message);
+			}
+		},
+	);
+
+	registerAppTool(
+		server,
+		'morsel_answer',
+		{
+			title: 'Answer a Morsel request\'s prompt',
+			description: 'Used only by Morsels: records the user\'s answer to a prompt from morsel_prompts.',
+			inputSchema: z.object({
+				prompt: z.string().describe('ID of the prompt.'),
+				answer: z.enum(['once', 'deny', 'remember']).describe('Allow once, deny, or allow from now on.'),
+				scope: z.string().optional().describe('With remember: key of the scope to allow.'),
+				morsel: z.enum(['this', 'any']).optional().describe('With remember: for this Morsel or any Morsel.'),
+				chat: z.enum(['this', 'all']).optional().describe('With remember: in this chat or all chats.'),
+			}),
+			_meta: { ui: { visibility: ['app'] } },
+		},
+		async (choice, ctx) => {
+			try {
+				await askExtension({ op: 'answer', ...choice }, ctx.mcpReq.signal);
+				return { content: [{ type: 'text', text: 'Answered.' }] };
 			} catch (error) {
 				return failed(error.message);
 			}

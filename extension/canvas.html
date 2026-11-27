@@ -33,31 +33,13 @@
 	:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 	button { font: inherit; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
 	button:hover:not(:disabled) { background: color-mix(in srgb, CanvasText 8%, transparent); }
-	button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-	button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, CanvasText); }
 	button:disabled { opacity: .5; cursor: default; }
-	select { font: inherit; max-width: 100%; padding: 2px 4px; border: 1px solid var(--line-strong); border-radius: 4px; background: Canvas; color: inherit; }
 
 	.pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--tone, var(--muted)); background: color-mix(in srgb, var(--tone, CanvasText) 14%, transparent); }
 	.tone-ok { --tone: var(--ok); }
 	.tone-bad { --tone: var(--bad); }
 	.tone-warn { --tone: var(--warn); }
 	.tone-info { --tone: var(--info); }
-
-	#approvals { padding: 12px 12px 0; }
-	.approval { margin-bottom: 12px; padding: 12px; border: 1px solid color-mix(in srgb, var(--info) 45%, transparent); border-left: 3px solid var(--info); border-radius: 6px; background: var(--surface); }
-	.approval h2 { margin: 0; font-size: 14px; }
-	.approval .from { margin: 2px 0 8px; color: var(--muted); }
-	.request { border: 1px solid var(--line); border-radius: 4px; background: Canvas; }
-	.request .target { padding: 6px 8px; }
-	.request pre { margin: 0; padding: 6px 8px; max-height: 160px; overflow: auto; border-top: 1px solid var(--line); color: var(--muted); font: 12px var(--mono); white-space: pre-wrap; word-break: break-word; }
-	.approval .note { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; }
-	.approval .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-	.remember { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
-	.remember h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
-	.remember .scope { display: block; width: 100%; max-width: 480px; }
-	.remember .actions { align-items: center; margin-top: 6px; }
-	.approval .error { margin-top: 8px; }
 
 	#trace-list { margin: 0; padding: 0; list-style: none; }
 	#trace-list li { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -82,7 +64,6 @@
 </style>
 </head>
 <body>
-<section id="approvals" hidden></section>
 <nav>
 	<a href="#trace" data-page="trace">Trace</a>
 	<a href="#remembered" data-page="remembered">Approvals</a>
@@ -115,19 +96,19 @@
 		</ul>
 
 		<h2>How it works</h2>
-		<p>Copilot writes the Morsel as one HTML page and passes it to the <code>create_morsel</code> tool, which adds a tool for showing that Morsel. The chat shows it in a sandboxed frame. The frame can't reach the network or your files directly.</p>
+		<p>Copilot writes the Morsel as one HTML page and passes it to the <code>create_morsel</code> tool, which adds a tool for showing that Morsel. The chat shows it in a sandboxed frame. The frame can't reach the network or your files directly. The Morsel's own code runs in a second sandboxed frame inside it, with an origin of its own, so it can't reach the page around it or other Morsels, and can't use browser storage such as <code>localStorage</code>.</p>
 
 		<h2>Getting data</h2>
-		<p>A Morsel gets data from the web with <code>morsel.fetch(url, options)</code>, which works like the browser's <code>fetch</code>. The Morsel can't send the request itself: it goes to the Morsel extension, which checks it and sends it from your machine only if it's allowed. This panel is a separate page, so a Morsel's own code can't answer for you.</p>
+		<p>A Morsel gets data from the web with <code>morsel.fetch(url, options)</code>, which works like the browser's <code>fetch</code>. The Morsel can't send the request itself: it goes to the Morsel extension, which checks it and sends it from your machine only if it's allowed. The prompt is on the page around the Morsel's own frame, so a Morsel's own code can't answer for you.</p>
 
 		<h2>Approving requests</h2>
-		<p>When a request needs your approval, it appears at the top of this panel, and the panel opens if it's closed. You can choose:</p>
+		<p>When a request needs your approval, a prompt appears in the Morsel that sent it, above the Morsel's content. You can choose:</p>
 		<ul>
 			<li><strong>Allow once</strong>: send this request only.</li>
 			<li><strong>Deny</strong>: don't send it. The Morsel gets an error.</li>
 			<li><strong>Remember and allow</strong> (https only): send it, and from now on send matching requests without asking. Choose what to allow (the exact method and URL, any request to the origin such as <code>https://api.github.com</code>, or any https request to the site and its subdomains such as <code>github.com</code>), which Morsel it's for (this Morsel or any Morsel) and in which chats (this chat or all chats).</li>
 		</ul>
-		<p>If you don't answer within two minutes, the Morsel gets an error. Identical requests waiting at the same time share one prompt. A redirect is checked like a new request.</p>
+		<p>If you don't answer within two minutes, the Morsel gets an error. A Morsel scrolled out of view still waits for your answer; the trace shows its request as waiting for approval. Identical requests waiting at the same time share one prompt, which shows in each Morsel that sent one. A redirect is checked like a new request.</p>
 
 		<h2>Blocked automatically</h2>
 		<p>These requests are never sent, whatever you've remembered:</p>
@@ -142,10 +123,13 @@
 		<p>The Approvals tab lists them; use <strong>Revoke</strong> to remove one. A Morsel is identified by its HTML, so if Copilot changes a Morsel's HTML, it's a new Morsel and approvals for "this Morsel" don't apply to it.</p>
 
 		<h2>Who a request is from</h2>
-		<p>Each request says which Morsel sent it, shown as "Says it's from". All Morsels in one chat share a web origin, so a Morsel can send requests that claim to come from another Morsel in the same chat, and can reach into the other Morsels' pages. Morsels in other chats can't. Keep this in mind before allowing a request for "this Morsel" in a chat that has Morsels you don't trust.</p>
+		<p>Each request carries the ID of the Morsel it came from, shown as "Says it's from". The page around the Morsel's own frame adds it, so the Morsel's code can't change it or send requests as another Morsel.</p>
 
 		<h2>Known risk: WebRTC</h2>
 		<p>The chat's sandbox blocks a Morsel's own network requests, but not WebRTC connections. A hostile Morsel could use WebRTC to send data it has (such as data you allowed it to fetch) to a server without asking. Only ask for Morsels from prompts and content you trust.</p>
+
+		<h2>Known risk: prompt timing</h2>
+		<p>A Morsel decides when it sends a request, so it can make its prompt appear just as you're about to click where the prompt's buttons will be. Read a prompt before you answer it.</p>
 
 		<h2>Good to know</h2>
 		<ul>
@@ -185,22 +169,6 @@
 		}
 		td.textContent = text ?? '';
 		return td;
-	}
-
-	function select(options, value) {
-		const node = element('select');
-		for (const [optionValue, label, disabled] of options) {
-			const option = element('option', undefined, label);
-			option.value = optionValue;
-			option.disabled = Boolean(disabled);
-			node.append(option);
-		}
-		node.value = value;
-		return node;
-	}
-
-	function saysFrom(from) {
-		return from?.morselTitle ? `Says it's from the Morsel “${from.morselTitle}”` : "Doesn't say which Morsel it's from";
 	}
 
 	const tones = {
@@ -280,84 +248,6 @@
 		}
 	}
 
-	const nouns = { web: 'web request' };
-
-	function approvalCard({ id, kind, from, verdict, reason, display, scopes }) {
-		const card = element('section', 'approval');
-		const heading = element('h2', undefined, `Allow this ${nouns[kind] ?? 'request'}?`);
-		heading.id = `approval-${id}`;
-		card.setAttribute('aria-labelledby', heading.id);
-		const request = element('div', 'request');
-		request.append(element('div', 'target mono', display.title));
-		if (display.details) {
-			request.append(element('pre', undefined, display.details));
-		}
-		card.append(heading, element('p', 'from', saysFrom(from)), request);
-		for (const note of display.notes ?? []) {
-			card.append(element('p', 'note', note));
-		}
-
-		const error = element('div', 'error');
-		error.setAttribute('role', 'alert');
-		const buttons = [];
-		const answer = async choice => {
-			buttons.forEach(button => button.disabled = true);
-			error.textContent = '';
-			try {
-				await post(`approvals/${encodeURIComponent(id)}`, choice);
-				refresh();
-			} catch (failure) {
-				error.textContent = failure.message;
-				buttons.forEach(button => button.disabled = false);
-			}
-		};
-		const button = (label, className, choice) => {
-			const node = element('button', className, label);
-			node.addEventListener('click', () => answer(choice()));
-			buttons.push(node);
-			return node;
-		};
-		const actions = element('div', 'actions');
-		actions.append(button('Allow once', 'primary', () => ({ answer: 'once' })), button('Deny', undefined, () => ({ answer: 'deny' })));
-		card.append(actions);
-
-		const remember = element('div', 'remember');
-		if (verdict === 'ask-sticky' && scopes.length > 0) {
-			const origin = scopes.find(scope => scope.key.startsWith('origin:')) ?? scopes[0];
-			const scope = select(scopes.map(each => [each.key, each.label]), origin.key);
-			scope.classList.add('scope');
-			scope.setAttribute('aria-label', 'What to allow');
-			const known = Boolean(from?.morsel);
-			const morsel = select([['this', 'this Morsel', !known], ['any', 'any Morsel']], known ? 'this' : 'any');
-			morsel.setAttribute('aria-label', 'Which Morsels');
-			const chat = select([['this', 'this chat'], ['all', 'all chats']], 'this');
-			chat.setAttribute('aria-label', 'Which chats');
-			const row = element('div', 'actions');
-			row.append(
-				'For', morsel, 'in', chat,
-				button('Remember and allow', undefined, () => ({ answer: 'remember', scope: scope.value, morsel: morsel.value, chat: chat.value })),
-			);
-			remember.append(element('h3', undefined, 'Or allow from now on'), scope, row);
-			card.append(remember);
-		} else if (reason) {
-			remember.append(element('p', 'note', reason));
-			card.append(remember);
-		}
-		card.append(error);
-		return card;
-	}
-
-	let shownApprovals = '';
-	function renderApprovals(approvals) {
-		const key = approvals.map(approval => approval.id).join();
-		if (key === shownApprovals) {
-			return;
-		}
-		shownApprovals = key;
-		const box = document.getElementById('approvals');
-		box.hidden = approvals.length === 0;
-		box.replaceChildren(...approvals.map(approvalCard));
-	}
 	let shownGrants = '';
 	function renderGrants({ grants, grantsFile, grantsError }) {
 		const key = JSON.stringify([grants, grantsFile, grantsError]);
@@ -402,7 +292,6 @@
 			const response = await fetch('state.json', { cache: 'no-store' });
 			if (response.ok) {
 				const state = await response.json();
-				renderApprovals(state.approvals);
 				renderTrace(state.entries);
 				renderGrants(state);
 			}

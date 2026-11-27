@@ -1,8 +1,9 @@
 // Morsel Copilot extension. The Copilot runtime starts one copy of this file for each chat.
 // It adds the Morsel MCP server to the chat, gives each Morsel an ID, stores each Morsel's
 // latest version, sends the web requests Morsels ask for when the request manager allows them,
-// and provides the Morsel canvas: approval prompts, this chat's activity trace, remembered
-// approvals and a help page.
+// tells Morsel pages which of their requests are waiting for the user's answer and takes the
+// answers, and provides the Morsel canvas: this chat's activity trace, remembered approvals
+// and a help page.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -13,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { createCanvas, joinSession } from '@github/copilot-sdk/extension';
 import { GrantStore } from './grants.mjs';
 import { MorselStore } from './morsels.mjs';
-import { AnswerError, RequestManager } from './requests.mjs';
+import { RequestManager } from './requests.mjs';
 import { classifyWeb, sendWeb } from './web.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -25,47 +26,12 @@ const FETCH_TIMEOUT_MS = 60_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_REDIRECTS = 10;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-// How long a panel that should be open gets to poll before a new one is opened instead.
-const PANEL_WAIT_MS = 3_000;
-
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // The chat's ID is set once the extension has joined the chat.
 const requests = new RequestManager({
 	grants: new GrantStore(DATA_FOLDER),
 	approvalTimeoutMs: APPROVAL_TIMEOUT_MS,
-	onAsk: async () => showPanel(await joined),
 });
-
-// When a panel page last polled. The runtime can still count a panel as open after VS Code
-// stopped showing it, so only a page that is actually polling counts.
-let lastPoll = 0;
-
-async function polledSince(since, ms) {
-	for (const end = Date.now() + ms; lastPoll < since && Date.now() < end;) {
-		await delay(200);
-	}
-	return lastPoll >= since;
-}
-
-let showing;
-function showPanel(session) {
-	showing ??= (async () => {
-		const open = instanceId => session.rpc.canvas.open({ canvasId: canvas.declaration.id, instanceId });
-		const known = [...openInstances].at(-1);
-		if (known) {
-			// Re-opening an open panel brings it to the front.
-			const since = Date.now();
-			const reopened = await open(known).then(() => true, () => false);
-			if (reopened && await polledSince(since, PANEL_WAIT_MS)) {
-				return;
-			}
-			openInstances.delete(known);
-		}
-		await open(`morsel-${randomUUID()}`);
-	})().finally(() => showing = undefined);
-	return showing;
-}
 
 // Morsel IDs are an HMAC of the Morsel's HTML with a key kept in DATA_FOLDER, so a Morsel in
 // one chat can't work out the ID of a Morsel in another chat.
@@ -128,8 +94,8 @@ async function update({ morsel, title, html, edits }) {
 	return { id: stored.id, title: stored.title, version: stored.version };
 }
 
-// Who a request says it's from. Any Morsel in this chat can claim any ID or title, so this is
-// only shown as what the request says.
+// Who a request is from: the Morsel whose page sent it. The page adds the ID it was built
+// with, which the Morsel's own code, running in a frame of its own, can't change.
 function sender(chat, from) {
 	const morsel = typeof from?.morsel === 'string' && from.morsel ? from.morsel : undefined;
 	const claimed = typeof from?.title === 'string' && from.title ? from.title : undefined;
@@ -156,14 +122,16 @@ function redirected(request, status, location) {
 }
 
 // Sends a Morsel's request through the request manager, checking each redirect as a new request.
-async function morselFetch({ url, method, headers, body, from }, signal) {
+// caller is the ID of the Morsel frame that sent it, which shows any prompt it waits on.
+async function morselFetch({ url, method, headers, body, from, caller }, signal) {
 	const session = await joined;
 	const claimed = sender(session.sessionId, from);
+	const frame = typeof caller === 'string' && caller ? caller : undefined;
 	let request = { method: String(method || 'GET').toUpperCase(), url: String(url), headers: headers ?? {}, body };
 	for (let redirects = 0; ; redirects++) {
 		const current = request;
 		const response = await requests.run(
-			{ kind: 'web', action: current.method, target: current.url, from: claimed },
+			{ kind: 'web', action: current.method, target: current.url, from: claimed, caller: frame },
 			{
 				classify: () => classifyWeb(current),
 				execute: async (checked, cancel) => {
@@ -221,6 +189,12 @@ const broker = net.createServer(socket => {
 				reply = { result: await morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal: cancel.signal }) };
 			} else if (message.op === 'fetch') {
 				reply = { result: await morselFetch(message, cancel.signal) };
+			} else if (message.op === 'prompts') {
+				const version = Number.isInteger(message.version) ? message.version : undefined;
+				reply = { result: await requests.watch(String(message.caller), version, { wait: message.wait === true, signal: cancel.signal }) };
+			} else if (message.op === 'answer') {
+				await requests.answer(String(message.prompt), message);
+				reply = { result: {} };
 			} else {
 				throw new Error(`Unknown request: ${message.op}`);
 			}
@@ -238,25 +212,9 @@ await new Promise((resolve, reject) => {
 });
 
 // The canvas page is served on a random local port behind a random path, so only the
-// canvas that receives its URL can read the trace or answer approval requests.
+// canvas that receives its URL can read the trace or revoke remembered approvals.
 let page;
 const openInstances = new Set();
-const MAX_ANSWER_BYTES = 16 * 1024;
-
-async function readJson(request) {
-	let text = '';
-	for await (const chunk of request.setEncoding('utf8')) {
-		text += chunk;
-		if (text.length > MAX_ANSWER_BYTES) {
-			throw new AnswerError(413, 'The answer is too large.');
-		}
-	}
-	try {
-		return JSON.parse(text || '{}');
-	} catch {
-		throw new AnswerError(400, 'The answer isn\'t valid JSON.');
-	}
-}
 
 function startPage() {
 	page ??= new Promise((resolve, reject) => {
@@ -269,12 +227,8 @@ function startPage() {
 					response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
 					response.end(await readFile(path.join(here, 'canvas.html')));
 				} else if (route === 'state.json') {
-					lastPoll = Date.now();
 					response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
 					response.end(JSON.stringify(await requests.state()));
-				} else if (request.method === 'POST' && parts.length === 2 && parts[0] === 'approvals') {
-					await requests.answer(parts[1], await readJson(request));
-					response.writeHead(204).end();
 				} else if (request.method === 'POST' && parts.length === 3 && parts[0] === 'grants' && parts[2] === 'revoke') {
 					await requests.revoke(parts[1]);
 					response.writeHead(204).end();
@@ -282,7 +236,7 @@ function startPage() {
 					response.writeHead(404).end();
 				}
 			} catch (error) {
-				response.writeHead(error instanceof AnswerError ? error.status : 500, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error.message);
+				response.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' }).end(error.message);
 			}
 		});
 		server.once('error', reject);
@@ -294,7 +248,7 @@ function startPage() {
 const canvas = createCanvas({
 	id: 'morsel',
 	displayName: 'Morsel',
-	description: 'Shows the Morsels in this chat and the web requests they made, asks the user to approve requests, lists remembered approvals, and has help on how Morsels work.',
+	description: 'Shows the Morsels in this chat and the web requests they made, lists remembered approvals, and has help on how Morsels work.',
 	inputSchema: {
 		type: 'object',
 		properties: { page: { type: 'string', enum: ['trace', 'remembered', 'help'], description: 'Page to show. Defaults to trace.' } },
