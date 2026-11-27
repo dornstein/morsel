@@ -29,12 +29,24 @@ The extension starts the MCP server ([src/server.js](src/server.js), bundled as 
 
 ### Showing a Morsel
 
-- The server has one model-facing tool, `show_morsel({ title, html })`, linked to an MCP App page, `ui://morsel/shell.html`.
-- The chat shows that page in a sandboxed frame and passes it the tool's arguments. [src/shell.html](src/shell.html) performs the MCP Apps handshake, then inserts the model's HTML, runs its scripts, applies the editor theme and reports its height.
+- Showing a Morsel takes two tool calls. `create_morsel({ title, html })` stores the Morsel and adds a tool for it, `show_morsel_<ID>`, which the model then calls to show it. A tool added during a reply can be called in the same reply.
+- Each Morsel's show tool is linked to its own MCP App page, `ui://morsel/<ID>`. The page tells the chat the Morsel's title, so VS Code names the Morsel's tab after it when it's pinned in a side view. The chat's tool row shows the show tool's title, which is also the Morsel's.
+- The added tools last as long as the server, which restarts when the chat is reopened or its extensions reload. `create_morsel({ morsel })`, with an ID from an earlier result, adds a Morsel's show tool back. Calling a show tool again shows that Morsel's latest version again at the end of the chat.
+- The server serves every Morsel's page from one resource template: [src/shell.html](src/shell.html) with the Morsel's ID and title built in. The chat shows that page in a sandboxed frame. The page performs the MCP Apps handshake, loads the Morsel's latest stored version, and runs it in a frame of its own inside the page with the editor theme applied. It keeps that frame as tall as the Morsel and reports its own height to the chat.
+- Morsels shown with the earlier `show_morsel` tool still show when their chat is reopened. The server still serves that tool's shared page, `ui://morsel/shell.html`, which learns the Morsel's ID from the tool call, or shows the HTML it was passed if the Morsel isn't stored. Their pinned tabs are named "Morsel".
 - The page also offers the chat one tool of its own, `morsel_status`, which only reports that the Morsel is running. VS Code keeps a Morsel running while it's scrolled out of view only if its page offers a tool; otherwise the Morsel restarts each time it scrolls back into view. VS Code adds this tool to the model's tool list.
-- `show_morsel` is marked read-only, so it runs without a confirmation prompt. The frame has no direct network access.
+- `create_morsel` and the show tools are marked read-only, so they run without a confirmation prompt. The frame has no direct network access.
 - Clicking an http or https link asks the chat host to open it in the browser through MCP Apps' `ui/open-link` request, subject to the host's approval. Plain links work, including links inserted by a Morsel's script; no `window.open` is needed. A denied or failed request shows an error in the Morsel.
-- `show_morsel` asks the extension for the Morsel's ID and returns it in the result's `_meta` as `morsel/id`. The shell receives it with the tool result and sends it, with the Morsel's title, with each request. The ID is an HMAC-SHA256 of the Morsel's HTML, keyed with a random key kept in `~/.copilot/morsel/morsel-id.key`, so the same HTML gets the same ID in every chat and a Morsel can't work out another chat's IDs.
+- `create_morsel` asks the extension for the Morsel's ID and returns it in the result text so the model can refer to it later. The page sends the ID, with the Morsel's title, with each request. A new Morsel's ID is an HMAC-SHA256 of its HTML, keyed with a random key kept in `~/.copilot/morsel/morsel-id.key`, so the same HTML gets the same ID in every chat and a Morsel can't work out another chat's IDs.
+
+### Updating a Morsel
+
+- The extension stores each Morsel's latest version in `~/.copilot/morsel/morsels/`, one file per Morsel, shared by all chats. Creating a Morsel stores it as version 1; if it can't be stored, `create_morsel` fails.
+- The model changes a Morsel with `update_morsel({ morsel, edits, html, title })`: either `edits`, a list of `{ find, replace }` changes applied in order where each `find` must match the current HTML exactly once, or the whole new `html`, and optionally a new `title`. It's marked read-only, so it runs without a confirmation prompt.
+- Each shell watches for newer versions through `morsel_version`, a tool only Morsel pages can call, which waits up to 50 seconds for a newer version than the one the page has. When one arrives, the shell replaces the Morsel's frame with a new one running the new version. So every copy of the Morsel switches, including one pinned in a side view, and the old version stops running.
+- By default the model updates in place, and also shows the Morsel again at the end of the chat unless it was in the previous reply, so the change is visible where the user is reading.
+- A Morsel keeps its ID across versions, so approvals remembered for "this Morsel" still apply to its new versions.
+- Creating a Morsel from HTML that's already stored, in any chat, gives that Morsel at its latest version.
 
 ### Fetching data from a Morsel
 
@@ -67,7 +79,7 @@ Remembered approvals are shared by all chats and stored in `~/.copilot/morsel/gr
 
 Open the Morsel canvas beside the chat to see:
 
-- **Trace**: the Morsels shown in this chat and the web requests they made (method, URL, who the request says it's from, what decided it, HTTP status, size, how long the request took not counting the wait for approval, outcome). Request and response contents are never recorded. The trace is kept in memory and is cleared when the chat's extensions restart.
+- **Trace**: the Morsels shown and updated in this chat and the web requests they made (method, URL, who the request says it's from, what decided it, HTTP status, size, how long the request took not counting the wait for approval, outcome). Request and response contents are never recorded. The trace is kept in memory and is cleared when the chat's extensions restart.
 - **Remembered**: all remembered approvals, with **Revoke** to remove one.
 - **Help**: how Morsels work, the request rules and the known risks.
 
@@ -96,7 +108,12 @@ All packages are installed from the npm feed configured in `~/.npmrc`.
 ## Current limits
 
 - Canvases, extension MCP servers and MCP Apps are experimental Copilot SDK features and may change.
-- A Morsel restarts from its initial state when the chat is reopened, and runs only while its chat is open.
+- A Morsel restarts from its initial state when the chat is reopened or the Morsel is updated, and runs only while its chat is open.
+- Morsels shown before Morsels could be updated aren't stored, so they can't be updated or shown again by ID.
+- Each Morsel created or added back in a chat adds a show tool to the model's tool list until the chat's extensions restart.
+- A pinned Morsel's tab keeps the title the Morsel had when it was pinned. MCP Apps has no way to rename it.
+- Stored Morsels are never removed.
+- An update made in another chat reaches a Morsel within about 50 seconds; one made in the same chat reaches it right away. If two chats update the same Morsel at the same moment, one change can be lost.
 - VS Code keeps only the Morsels in the latest response, plus the last 3 in the chat, running while they're scrolled out of view. Older Morsels restart when scrolled back into view.
 - VS Code shows Morsels only while `chat.mcp.apps.enabled` is on, which is the default.
 - Morsels can only make web requests. They can't read or write files.

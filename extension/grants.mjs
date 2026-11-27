@@ -84,7 +84,7 @@ export class GrantStore {
 }
 
 // Windows briefly refuses to replace a file that another process is reading.
-async function replace(from, to) {
+export async function replace(from, to) {
 	for (let attempt = 1; ; attempt++) {
 		try {
 			await rename(from, to);

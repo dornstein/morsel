@@ -1,7 +1,8 @@
 // Morsel Copilot extension. The Copilot runtime starts one copy of this file for each chat.
-// It adds the Morsel MCP server to the chat, gives each Morsel an ID, sends the web requests
-// Morsels ask for when the request manager allows them, and provides the Morsel canvas:
-// approval prompts, this chat's activity trace, remembered approvals and a help page.
+// It adds the Morsel MCP server to the chat, gives each Morsel an ID, stores each Morsel's
+// latest version, sends the web requests Morsels ask for when the request manager allows them,
+// and provides the Morsel canvas: approval prompts, this chat's activity trace, remembered
+// approvals and a help page.
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { link, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -11,12 +12,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCanvas, joinSession } from '@github/copilot-sdk/extension';
 import { GrantStore } from './grants.mjs';
+import { MorselStore } from './morsels.mjs';
 import { AnswerError, RequestManager } from './requests.mjs';
 import { classifyWeb, sendWeb } from './web.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_NAME = 'morsel';
-// Shared by every chat: the remembered approvals, and the key Morsel IDs are made with.
+// Shared by every chat: the remembered approvals, each Morsel's latest version, and the key
+// Morsel IDs are made with.
 const DATA_FOLDER = path.join(os.homedir(), '.copilot', 'morsel');
 const FETCH_TIMEOUT_MS = 60_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
@@ -99,11 +102,30 @@ const morselKey = () => key ??= loadKey().catch(error => {
 
 // The title each Morsel ID was shown with in this chat.
 const titles = new Map();
+const morsels = new MorselStore(path.join(DATA_FOLDER, 'morsels'));
 
-async function identify({ title, html }) {
+// A new Morsel gets its ID and its first stored version. A Morsel shown again by ID comes
+// from the store.
+async function identify({ title, html, morsel }) {
+	if (morsel !== undefined) {
+		const stored = await morsels.get(morsel);
+		if (!stored) {
+			throw new Error(`There's no stored Morsel with ID ${morsel}. Morsels shown before they could be updated can't be shown again by ID; show a new one instead.`);
+		}
+		titles.set(stored.id, stored.title);
+		return { id: stored.id, title: stored.title, version: stored.version };
+	}
 	const id = createHmac('sha256', await morselKey()).update(String(html)).digest('base64url').slice(0, 22);
-	titles.set(id, String(title));
-	return { id };
+	// A Morsel's page loads it from the store, so a Morsel that can't be stored can't be shown.
+	const stored = await morsels.add(id, { title: String(title), html: String(html) });
+	titles.set(id, stored.title);
+	return { id, title: stored.title, version: stored.version };
+}
+
+async function update({ morsel, title, html, edits }) {
+	const stored = await morsels.update(morsel, { title, html, edits });
+	titles.set(stored.id, stored.title);
+	return { id: stored.id, title: stored.title, version: stored.version };
 }
 
 // Who a request says it's from. Any Morsel in this chat can claim any ID or title, so this is
@@ -193,6 +215,10 @@ const broker = net.createServer(socket => {
 			const message = JSON.parse(request.slice(0, newline));
 			if (message.op === 'identify') {
 				reply = { result: await identify(message) };
+			} else if (message.op === 'update') {
+				reply = { result: await update(message) };
+			} else if (message.op === 'version') {
+				reply = { result: await morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal: cancel.signal }) };
 			} else if (message.op === 'fetch') {
 				reply = { result: await morselFetch(message, cancel.signal) };
 			} else {
@@ -276,7 +302,7 @@ const canvas = createCanvas({
 	},
 	actions: [{
 		name: 'trace',
-		description: 'Returns the recent trace for this chat: Morsels shown and the web requests they made, with who each request says it is from and what decided it, newest last.',
+		description: 'Returns the recent trace for this chat: Morsels shown and updated and the web requests they made, with who each request says it is from and what decided it, newest last.',
 		handler: () => ({ entries: requests.log.slice(-50) }),
 	}],
 	open: async ctx => {
@@ -315,24 +341,36 @@ const joined = joinSession({
 const session = await joined;
 requests.chat = session.sessionId;
 
-const shown = new Map();
+// The trace records each Morsel the model shows or updates: the status while the tool runs,
+// then the action it did. Each Morsel has its own show tool, named after its ID.
+const SHOW_PREFIX = 'show_morsel_';
+const TRACED_TOOLS = { update_morsel: ['updating', 'updated'] };
+const tracing = new Map();
 session.on('tool.execution_start', ({ data }) => {
-	if (data.mcpToolName !== 'show_morsel' || (data.mcpConfigServerName ?? data.mcpServerName) !== SERVER_NAME) {
+	const name = String(data.mcpToolName ?? '');
+	const statuses = name.startsWith(SHOW_PREFIX) ? ['showing', 'shown'] : TRACED_TOOLS[name];
+	if (!statuses || (data.mcpConfigServerName ?? data.mcpServerName) !== SERVER_NAME) {
 		return;
 	}
 	const { title } = data.arguments ?? {};
-	shown.set(data.toolCallId, requests.record({
+	const morsel = name.startsWith(SHOW_PREFIX) ? name.slice(SHOW_PREFIX.length) : data.arguments?.morsel;
+	const entry = requests.record({
 		kind: 'morsel',
-		title: typeof title === 'string' ? title : '(untitled)',
-		status: 'showing',
-	}));
+		action: statuses[1],
+		title: typeof title === 'string' ? title : titles.get(morsel) ?? '(untitled)',
+		status: statuses[0],
+	});
+	if (typeof title !== 'string' && typeof morsel === 'string' && !titles.has(morsel)) {
+		morsels.get(morsel).then(stored => stored && (entry.title = stored.title), () => {});
+	}
+	tracing.set(data.toolCallId, entry);
 });
 session.on('tool.execution_complete', ({ data }) => {
-	const entry = shown.get(data.toolCallId);
+	const entry = tracing.get(data.toolCallId);
 	if (!entry) {
 		return;
 	}
-	shown.delete(data.toolCallId);
-	entry.status = data.success ? 'shown' : 'failed';
+	tracing.delete(data.toolCallId);
+	entry.status = data.success ? entry.action : 'failed';
 	entry.detail = data.error?.message;
 });

@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const html = await readFile(new URL('./shell.html', import.meta.url), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 
-function shell() {
+function shell(page) {
 	const handlers = {};
 	const messages = [];
 	const boxes = new Map();
@@ -18,22 +18,30 @@ function shell() {
 			return this.link;
 		}
 	}
+	class Observer {
+		observe() {}
+	}
 	const parent = { postMessage: message => messages.push(message) };
 	const context = {
 		Element, URL, Map, Set, Promise, Object,
+		MutationObserver: Observer,
+		ResizeObserver: Observer,
+		requestAnimationFrame: () => 0,
+		setTimeout: () => 0,
 		window: {
 			parent,
 			addEventListener: (name, handler) => handlers[`window:${name}`] = handler,
 		},
 		document: {
 			readyState: 'loading',
+			documentElement: {},
 			addEventListener: (name, handler) => handlers[name] = handler,
 			getElementById: id => boxes.get(id),
 			createElement: () => ({}),
 			body: { appendChild: box => boxes.set(box.id, box) },
 		},
 	};
-	vm.runInNewContext(script, context);
+	vm.runInNewContext(page ? script.replace('/* morsel */ null', JSON.stringify(page)) : script, context);
 	const click = (href, overrides = {}, download = false) => {
 		const link = { href, getAttribute: () => href, hasAttribute: () => download };
 		const event = {
@@ -49,8 +57,22 @@ function shell() {
 		source: parent,
 		data: { jsonrpc: '2.0', ...message },
 	});
-	return { click, reply, messages, boxes };
+	return { click, reply, messages, boxes, ready: () => handlers.DOMContentLoaded() };
 }
+
+test("a Morsel's own page gives its title and loads it without waiting for the tool call", async () => {
+	const app = shell({ id: 'AbCdEfGhIjKlMnOpQrStUv', title: 'Pink box' });
+	app.ready();
+	const initialize = app.messages[0];
+	assert.equal(initialize.method, 'ui/initialize');
+	assert.equal(initialize.params.appInfo.title, 'Pink box');
+	app.reply({ id: initialize.id, result: {} });
+	await new Promise(resolve => setImmediate(resolve));
+	const load = app.messages.find(message => message.method === 'tools/call');
+	assert.equal(load.params.name, 'morsel_version');
+	assert.equal(load.params.arguments.morsel, 'AbCdEfGhIjKlMnOpQrStUv');
+	assert.equal(load.params.arguments.version, 0);
+});
 
 test('nested, dynamically inserted web links open through the host', async () => {
 	const app = shell();

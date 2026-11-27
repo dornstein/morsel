@@ -12,6 +12,7 @@
 		font-size: var(--font-text-md-size, 13px);
 	}
 	#morsel-status { padding: 12px; color: var(--color-text-secondary); }
+	#morsel-frame { display: block; width: 100%; height: 0; border: 0; }
 	#morsel-error {
 		margin: 8px 12px;
 		padding: 6px 8px;
@@ -24,13 +25,22 @@
 </style>
 <script>
 (() => {
-	// Speaks the MCP Apps postMessage protocol with the chat host, then renders the
-	// HTML that the model passed to the show_morsel tool.
+	// Speaks the MCP Apps postMessage protocol with the chat host, then shows the Morsel's latest
+	// stored version. A Morsel's own page has the Morsel's ID and title built in. The shared page
+	// used by the earlier show_morsel tool learns them from the tool call, or else shows the HTML
+	// it passed. Each version runs in its own frame inside this page, so a newer version replaces
+	// it whole.
 	const PROTOCOL_VERSION = '2026-01-26';
+	// { id, title } on a Morsel's own page; the server fills this in.
+	const PAGE_MORSEL = /* morsel */ null;
 	const pending = new Map();
 	let nextId = 1;
-	let rendered = false;
+	let started = false;
+	let frame;
+	let frameTheme;
+	const hostVariables = new Set();
 
+	const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 	const send = message => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
 	const notify = (method, params) => send({ method, params });
 	const request = (method, params) => new Promise((resolve, reject) => {
@@ -40,6 +50,19 @@
 	});
 
 	const log = (level, data) => notify('notifications/message', { level, logger: 'morsel', data });
+
+	// Calls a Morsel server tool and returns its text, or throws its error.
+	async function callTool(name, args, failure) {
+		const result = await request('tools/call', { name, arguments: args });
+		const text = (result?.content ?? [])
+			.filter(part => part.type === 'text')
+			.map(part => part.text)
+			.join('\n');
+		if (result?.isError) {
+			throw new Error(text || failure);
+		}
+		return text;
+	}
 
 	// VS Code keeps an app's frame running while it's scrolled out of view only if the app
 	// offers tools, so the shell offers this one to stop the Morsel restarting on scroll.
@@ -53,12 +76,21 @@
 	// Statuses whose Response must have no body.
 	const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
 
-	// Who this Morsel is, sent with each request so the Morsel panel can show it. The ID comes
-	// with the show_morsel result, which can arrive after the Morsel has started.
+	// Who this Morsel is, sent with each request so the Morsel panel can show it. On the shared
+	// page, the ID comes with the show_morsel arguments or result, which can arrive after the
+	// Morsel has started.
 	let morselTitle;
 	let setMorselId;
 	const morselId = new Promise(resolve => setMorselId = resolve);
+	if (PAGE_MORSEL) {
+		setMorselId(PAGE_MORSEL.id);
+		morselTitle = PAGE_MORSEL.title;
+		document.title = PAGE_MORSEL.title;
+	}
 	const ID_WAIT_MS = 5_000;
+	const VERSION_TOOL = 'morsel_version';
+	const WATCH_RETRY_MS = 15_000;
+	const WATCH_MIN_MS = 1_000;
 
 	// Lets Morsel code make web requests. The Morsel server's fetch tool passes each request to
 	// the Morsel extension, which sends it only if it's allowed.
@@ -68,27 +100,17 @@
 			if (body != null && typeof body !== 'string') {
 				throw new TypeError('morsel.fetch only sends text bodies. Use JSON.stringify for JSON.');
 			}
-			const id = await Promise.race([morselId, new Promise(resolve => setTimeout(resolve, ID_WAIT_MS))]);
-			const result = await request('tools/call', {
-				name: 'fetch',
-				arguments: {
-					url: String(url),
-					method: String(method),
-					headers: Object.fromEntries(new Headers(headers ?? {})),
-					...(body != null && { body }),
-					from: {
-						...(typeof id === 'string' && { morsel: id }),
-						...(morselTitle && { title: morselTitle }),
-					},
+			const id = await Promise.race([morselId, delay(ID_WAIT_MS)]);
+			const text = await callTool('fetch', {
+				url: String(url),
+				method: String(method),
+				headers: Object.fromEntries(new Headers(headers ?? {})),
+				...(body != null && { body }),
+				from: {
+					...(typeof id === 'string' && { morsel: id }),
+					...(morselTitle && { title: morselTitle }),
 				},
-			});
-			const text = (result?.content ?? [])
-				.filter(part => part.type === 'text')
-				.map(part => part.text)
-				.join('\n');
-			if (result?.isError) {
-				throw new Error(text || 'morsel.fetch failed.');
-			}
+			}, 'morsel.fetch failed.');
 			const reply = JSON.parse(text);
 			const bytes = NULL_BODY_STATUSES.has(reply.status) ? null : Uint8Array.from(atob(reply.body), char => char.charCodeAt(0));
 			let response;
@@ -113,8 +135,15 @@
 		box.textContent = text;
 	}
 
-	document.addEventListener('click', async event => {
-		if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) {
+	function reportError(text) {
+		showError(text);
+		log('error', text);
+	}
+
+	// Elements in the Morsel's frame come from another window, so this checks for closest()
+	// rather than using instanceof Element.
+	async function openLink(event) {
+		if (event.defaultPrevented || event.button !== 0 || typeof event.target?.closest !== 'function') {
 			return;
 		}
 		const link = event.target.closest('a[href]');
@@ -134,15 +163,41 @@
 				throw new Error('The chat host declined to open the link.');
 			}
 		} catch (error) {
-			const text = `Couldn't open ${url.href}: ${error.message}`;
-			showError(text);
-			log('error', text);
+			reportError(`Couldn't open ${url.href}: ${error.message}`);
 		}
-	});
+	}
+
+	document.addEventListener('click', openLink);
+
+	// The frame gets the theme as a style sheet ahead of the Morsel's own, so it's in place
+	// before the Morsel's scripts run. The host's variables refer to the editor's own
+	// (--vscode-*), which VS Code sets only on this page, so the frame gets resolved values.
+	function frameCss() {
+		const computed = getComputedStyle(document.documentElement);
+		const variables = [...hostVariables]
+			.map(name => [name, computed.getPropertyValue(name).trim()])
+			.filter(([, value]) => value)
+			.map(([name, value]) => `${name}: ${value};`)
+			.join(' ');
+		return `:root { ${variables} color-scheme: ${computed.colorScheme}; }
+html, body { margin: 0; background: transparent; }
+body { color: var(--color-text-primary); font-family: var(--font-sans); font-size: var(--font-text-md-size, 13px); }`;
+	}
+
+	// Theme changes reach this page as new inline styles on its root, from the host context
+	// or from VS Code itself.
+	function followTheme() {
+		new MutationObserver(() => {
+			if (frameTheme) {
+				frameTheme.textContent = frameCss();
+			}
+		}).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+	}
 
 	function applyHostContext(context) {
 		const root = document.documentElement;
 		for (const [name, value] of Object.entries(context?.styles?.variables ?? {})) {
+			hostVariables.add(name);
 			if (value) {
 				root.style.setProperty(name, value);
 			}
@@ -183,67 +238,137 @@
 		measure();
 	}
 
-	// Scripts that arrive via DOMParser are inert, so each one is swapped for a fresh
-	// element, which runs when inserted.
-	function activate(script) {
-		const fresh = document.createElement('script');
-		for (const { name, value } of script.attributes) {
-			fresh.setAttribute(name, value);
+	// Keeps the frame as tall as the Morsel's content. Measuring happens in an animation frame
+	// so it never changes sizes during a ResizeObserver callback.
+	function fitFrame(target, win, doc) {
+		let queued = false;
+		const fit = () => {
+			if (queued) {
+				return;
+			}
+			queued = true;
+			win.requestAnimationFrame(() => {
+				queued = false;
+				const root = doc.documentElement;
+				const previous = root.style.height;
+				root.style.height = 'max-content';
+				target.style.height = `${Math.ceil(root.getBoundingClientRect().height)}px`;
+				root.style.height = previous;
+			});
+		};
+		const observer = new win.ResizeObserver(fit);
+		observer.observe(doc.documentElement);
+		if (doc.body) {
+			observer.observe(doc.body);
 		}
-		fresh.async = false;
-		fresh.textContent = script.textContent;
-		script.replaceWith(fresh);
+		fit();
 	}
 
-	function render(args) {
-		if (rendered) {
-			return;
-		}
-		rendered = true;
+	// Runs one version of the Morsel in a fresh frame, replacing the previous version's frame
+	// and everything it was running.
+	function show({ title, html }) {
 		document.getElementById('morsel-status')?.remove();
-
-		const html = typeof args?.html === 'string' ? args.html : '';
-		if (!html.trim()) {
+		document.getElementById('morsel-error')?.remove();
+		if (typeof title === 'string') {
+			document.title = title;
+			morselTitle = title;
+		}
+		if (typeof html !== 'string' || !html.trim()) {
 			showError('This Morsel has no HTML to show.');
 			return;
 		}
-		if (typeof args.title === 'string') {
-			document.title = args.title;
-			morselTitle = args.title;
-		}
 
+		// Scripts go to the end, in order, so they run after the markup is on the page.
 		const parsed = new DOMParser().parseFromString(html, 'text/html');
-		const scripts = [...parsed.querySelectorAll('script')];
-		for (const node of [...parsed.head.childNodes]) {
-			if (node.nodeName === 'STYLE' || node.nodeName === 'LINK' || node.nodeName === 'SCRIPT') {
-				document.head.appendChild(document.adoptNode(node));
-			}
+		for (const script of [...parsed.querySelectorAll('script')]) {
+			parsed.body.append(script);
 		}
-		for (const { name, value } of parsed.body.attributes) {
-			document.body.setAttribute(name, value);
-		}
-		document.body.append(...[...parsed.body.childNodes].map(node => document.adoptNode(node)));
-		scripts.forEach(activate);
+		const theme = parsed.createElement('style');
+		theme.dataset.morselTheme = '';
+		theme.textContent = frameCss();
+		parsed.head.prepend(theme);
 
-		// The page finished loading before the Morsel arrived, so replay the load events
-		// for Morsel code that waits on them. DOMContentLoaded is fired on the document
-		// without bubbling so it never reaches the window, where the VS Code webview host
-		// listens for it.
-		document.dispatchEvent(new Event('DOMContentLoaded'));
-		window.dispatchEvent(new Event('load'));
+		frame?.remove();
+		const next = frame = document.createElement('iframe');
+		next.id = 'morsel-frame';
+		next.title = morselTitle ?? 'Morsel';
+		document.body.prepend(next);
+
+		// A frame without a source shares this page's origin and sandbox. Opening its document
+		// clears listeners on its window, so they're added after.
+		const win = next.contentWindow;
+		const doc = next.contentDocument;
+		doc.open();
+		win.morsel = window.morsel;
+		win.addEventListener('error', event => reportError(event.message || String(event.error)));
+		win.addEventListener('unhandledrejection', event => reportError(event.reason?.message ?? String(event.reason)));
+		doc.addEventListener('click', openLink);
+		doc.write(`<!DOCTYPE html>${parsed.documentElement.outerHTML}`);
+		doc.close();
+		frameTheme = doc.querySelector('style[data-morsel-theme]');
+		fitFrame(next, win, doc);
 	}
 
-	window.addEventListener('error', event => {
-		const text = event.message || String(event.error);
-		showError(text);
-		log('error', text);
-	});
+	async function latestVersion(id, version, wait) {
+		return JSON.parse(await callTool(VERSION_TOOL, { morsel: id, version, wait }, "Couldn't get the Morsel's latest version."));
+	}
 
-	window.addEventListener('unhandledrejection', event => {
-		const text = event.reason?.message ?? String(event.reason);
-		showError(text);
-		log('error', text);
-	});
+	async function start(args) {
+		if (started) {
+			return;
+		}
+		started = true;
+		const given = PAGE_MORSEL?.id ?? (typeof args?.morsel === 'string' && args.morsel ? args.morsel : undefined);
+		if (given) {
+			setMorselId(given);
+		}
+		const id = await Promise.race([morselId, delay(ID_WAIT_MS)]);
+		let latest;
+		if (typeof id === 'string') {
+			try {
+				latest = await latestVersion(id, 0, false);
+			} catch (error) {
+				log('warning', `Couldn't load this Morsel's latest version: ${error.message}`);
+			}
+		}
+		if (typeof latest?.html === 'string') {
+			show(latest);
+			watch(id, latest.version);
+		} else if (!given && typeof args?.html === 'string') {
+			// Not stored, for example a Morsel shown before Morsels could be updated.
+			show(args);
+		} else {
+			document.getElementById('morsel-status')?.remove();
+			showError(given ? 'This Morsel\'s content isn\'t available any more.' : 'This Morsel has no HTML to show.');
+		}
+	}
+
+	// Waits for newer versions for as long as the page runs, so every copy of the Morsel,
+	// including one pinned in a side view, switches to each update.
+	async function watch(id, version) {
+		for (;;) {
+			const began = Date.now();
+			try {
+				const latest = await latestVersion(id, version, true);
+				if (typeof latest.html === 'string' && latest.version > version) {
+					version = latest.version;
+					show(latest);
+					continue;
+				}
+			} catch (error) {
+				log('warning', `Couldn't check for a newer version of this Morsel: ${error.message}`);
+				await delay(WATCH_RETRY_MS);
+				continue;
+			}
+			if (Date.now() - began < WATCH_MIN_MS) {
+				await delay(WATCH_MIN_MS);
+			}
+		}
+	}
+
+	window.addEventListener('error', event => reportError(event.message || String(event.error)));
+
+	window.addEventListener('unhandledrejection', event => reportError(event.reason?.message ?? String(event.reason)));
 
 	window.addEventListener('message', event => {
 		if (event.source !== window.parent) {
@@ -269,7 +394,7 @@
 
 		switch (message.method) {
 			case 'ui/notifications/tool-input':
-				render(message.params?.arguments);
+				start(message.params?.arguments);
 				break;
 			case 'ui/notifications/tool-result':
 				setMorselId(message.params?._meta?.['morsel/id']);
@@ -294,13 +419,19 @@
 	async function connect() {
 		try {
 			const result = await request('ui/initialize', {
-				appInfo: { name: 'morsel', title: 'Morsel', version: '0.1.0' },
+				// The chat host names the page's tab, for example when it's pinned in a side
+				// view, after this title.
+				appInfo: { name: 'morsel', title: PAGE_MORSEL?.title || 'Morsel', version: '0.1.0' },
 				appCapabilities: { tools: {} },
 				protocolVersion: PROTOCOL_VERSION,
 			});
 			applyHostContext(result?.hostContext);
+			followTheme();
 			notify('ui/notifications/initialized', {});
 			reportSize();
+			if (PAGE_MORSEL) {
+				start();
+			}
 		} catch (error) {
 			showError(`Couldn't connect to the chat host: ${error.message}`);
 		}

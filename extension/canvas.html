@@ -75,6 +75,7 @@
 	th { font-weight: 600; color: var(--muted); }
 	td.time { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 	td.what { overflow-wrap: anywhere; }
+	#remembered .storage-note { margin: 12px 0 0; }
 	#help h2 { font-size: 15px; margin: 18px 0 6px; }
 	#help h2:first-child { margin-top: 0; }
 	#help p, #help li { max-width: 70ch; }
@@ -84,7 +85,7 @@
 <section id="approvals" hidden></section>
 <nav>
 	<a href="#trace" data-page="trace">Trace</a>
-	<a href="#remembered" data-page="remembered">Remembered</a>
+	<a href="#remembered" data-page="remembered">Approvals</a>
 	<a href="#help" data-page="help">Help</a>
 </nav>
 <main>
@@ -93,13 +94,14 @@
 		<ol id="trace-list" hidden></ol>
 	</section>
 	<section id="remembered" hidden>
-		<p>Requests covered by a remembered approval go ahead without asking. Remembered approvals are shared by all chats on this computer and stored in <code id="grants-file"></code>.</p>
+		<p>Requests covered by a remembered approval go ahead without asking.</p>
 		<p class="error" id="grants-error" hidden></p>
 		<p class="empty" id="grants-empty">No remembered approvals. Choose <strong>Remember and allow</strong> when a Morsel asks to send a request.</p>
 		<table id="grants-table" hidden>
 			<thead><tr><th>Allows</th><th>For</th><th>In</th><th>Since</th><th></th></tr></thead>
 			<tbody></tbody>
 		</table>
+		<p class="storage-note">Remembered approvals are shared by all chats on this computer and stored in <code id="grants-file"></code>.</p>
 	</section>
 	<section id="help" hidden>
 		<h2>What a Morsel is</h2>
@@ -113,7 +115,7 @@
 		</ul>
 
 		<h2>How it works</h2>
-		<p>Copilot writes the Morsel as one HTML page and passes it to the <code>show_morsel</code> tool. The chat shows it in a sandboxed frame. The frame can't reach the network or your files directly.</p>
+		<p>Copilot writes the Morsel as one HTML page and passes it to the <code>create_morsel</code> tool, which adds a tool for showing that Morsel. The chat shows it in a sandboxed frame. The frame can't reach the network or your files directly.</p>
 
 		<h2>Getting data</h2>
 		<p>A Morsel gets data from the web with <code>morsel.fetch(url, options)</code>, which works like the browser's <code>fetch</code>. The Morsel can't send the request itself: it goes to the Morsel extension, which checks it and sends it from your machine only if it's allowed. This panel is a separate page, so a Morsel's own code can't answer for you.</p>
@@ -137,7 +139,7 @@
 		<p>Plain http requests aren't encrypted, so they can only be allowed once.</p>
 
 		<h2>Remembered approvals</h2>
-		<p>The Remembered tab lists them; use <strong>Revoke</strong> to remove one. A Morsel is identified by its HTML, so if Copilot changes a Morsel's HTML, it's a new Morsel and approvals for "this Morsel" don't apply to it.</p>
+		<p>The Approvals tab lists them; use <strong>Revoke</strong> to remove one. A Morsel is identified by its HTML, so if Copilot changes a Morsel's HTML, it's a new Morsel and approvals for "this Morsel" don't apply to it.</p>
 
 		<h2>Who a request is from</h2>
 		<p>Each request says which Morsel sent it, shown as "Says it's from". All Morsels in one chat share a web origin, so a Morsel can send requests that claim to come from another Morsel in the same chat, and can reach into the other Morsels' pages. Morsels in other chats can't. Keep this in mind before allowing a request for "this Morsel" in a chat that has Morsels you don't trust.</p>
@@ -149,7 +151,7 @@
 		<ul>
 			<li>Morsels only run while their chat is open, and start over when the chat is reopened.</li>
 			<li>The Morsels in the latest response and the last 3 others in the chat keep running while scrolled out of view. Older Morsels start over when they scroll back into view.</li>
-			<li>Each chat has its own trace. It lists the Morsels shown and the requests they made (what, who it says it's from, what decided it, HTTP status, size, how long the request took, outcome), but never request or response contents. It's kept in memory and cleared when the chat's extensions restart.</li>
+			<li>Each chat has its own trace. It lists the Morsels shown and updated and the requests they made (what, who it says it's from, what decided it, HTTP status, size, how long the request took, outcome), but never request or response contents. It's kept in memory and cleared when the chat's extensions restart.</li>
 		</ul>
 	</section>
 </main>
@@ -202,10 +204,10 @@
 	}
 
 	const tones = {
-		ok: 'ok', shown: 'ok',
+		ok: 'ok', shown: 'ok', updated: 'ok',
 		blocked: 'bad', failed: 'bad', 'timed out': 'bad',
 		denied: 'warn',
-		checking: 'info', 'waiting for approval': 'info', 'in progress': 'info', showing: 'info',
+		checking: 'info', 'waiting for approval': 'info', 'in progress': 'info', showing: 'info', updating: 'info',
 	};
 
 	function pill(status) {
@@ -229,10 +231,11 @@
 		const time = element('time', undefined, new Date(entry.time).toLocaleTimeString());
 		time.dateTime = entry.time;
 		if (entry.kind === 'morsel') {
+			const done = entry.action ?? 'shown';
 			const shown = element('div', 'shown');
-			shown.append(element('span', undefined, 'Morsel shown: '), entry.title);
+			shown.append(element('span', undefined, `Morsel ${done}: `), entry.title);
 			item.append(shown, time);
-			if (entry.status !== 'shown') {
+			if (entry.status !== done) {
 				const meta = element('div', 'meta');
 				meta.append(pill(entry.status));
 				item.append(meta);
