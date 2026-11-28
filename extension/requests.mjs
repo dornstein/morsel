@@ -5,44 +5,61 @@
 // - allow: always allowed.
 // - ask: the user is asked every time.
 // - ask-sticky: the user is asked unless a remembered approval covers the request, and can
-//   allow it from now on for one of the request's scopes, for one Morsel or any Morsel, in
-//   this chat or all chats.
+//   allow it from now on for one of the request's scopes, for this Morsel or any Morsel, in
+//   this chat or all chats. Approvals for this Morsel are kept with the Morsel; approvals for
+//   any Morsel are kept in the shared grants file.
 // A request the user has to answer waits on a prompt, which the Morsel frames that sent it
 // watch for, show and answer.
-// It also keeps this chat's activity log: the Morsels shown, and every request with who it
-// says it's from, what decided it and how it went.
-import { randomUUID } from 'node:crypto';
+// It also keeps this chat's activity: what happened to each Morsel, its requests and its
+// approvals. Each Morsel's page shows its own; the model reads it with morsel_activity.
+import { createHash, randomUUID } from 'node:crypto';
 
-const LOG_LIMIT = 200;
+// Entries kept for each Morsel, so a busy Morsel can't push out the others', and in all. A
+// Morsel's page gets all of its Morsel's.
+const MORSEL_LOG_LIMIT = 50;
+const LOG_LIMIT = 1000;
 const WATCH_MS = 50_000;
 
 export class RequestManager {
 	#pending = new Map();
 	#nextEntryId = 1;
-	// Goes up whenever a prompt opens or closes, or a request starts or stops waiting on one.
-	#version = 0;
 	#watchers = new Set();
 	log = [];
 
-	// chat: this chat's ID. grants: a GrantStore.
-	constructor({ chat, grants, approvalTimeoutMs }) {
+	// chat: this chat's ID. grants: a GrantStore, for approvals for any Morsel. morsels: a
+	// MorselStore, for approvals for one Morsel.
+	constructor({ chat, grants, morsels, approvalTimeoutMs }) {
 		this.chat = chat;
 		this.grants = grants;
+		this.morsels = morsels;
 		this.approvalTimeoutMs = approvalTimeoutMs;
 	}
 
+	// entry: { kind, morsel, caller, ... }. morsel is the ID of the Morsel it's about; caller,
+	// for a request from a Morsel with no ID, is the frame that sent it.
 	record(entry) {
 		const item = { id: this.#nextEntryId++, time: new Date().toISOString(), ...entry };
 		this.log.push(item);
+		const owner = logOwner(item);
+		if (this.log.filter(each => logOwner(each) === owner).length > MORSEL_LOG_LIMIT) {
+			this.log.splice(this.log.findIndex(each => logOwner(each) === owner), 1);
+		}
 		if (this.log.length > LOG_LIMIT) {
 			this.log.shift();
 		}
+		this.#changed();
 		return item;
 	}
 
+	update(entry, fields) {
+		Object.assign(entry, fields);
+		this.#changed();
+	}
+
 	// Checks a request and runs it if it's allowed.
-	// - request: { kind, action, target, from: { chat, morsel, morselTitle }, caller }, where
-	//   caller is the ID of the Morsel frame that sent it, which shows its prompt.
+	// - request: { kind, action, target, from: { chat, morsel, morselTitle, stored }, caller,
+	//   chain }, where caller is the ID of the Morsel frame that sent it, which shows its
+	//   prompt, and chain is shared by a request and the requests its redirects lead to.
 	// - classify(): resolves with the classifier's result: { verdict, reason, display, scopes,
 	//   checked }, where checked is the form of the request the classifier checked.
 	// - execute(checked, signal): carries out the request and resolves with { result, summary }.
@@ -50,36 +67,43 @@ export class RequestManager {
 	// decision says what allowed or refused the request where its status doesn't already, and
 	// its ms is how long the request took once allowed, not counting the wait for an answer.
 	async run(request, { classify, execute }, signal) {
-		const entry = this.record({ kind: request.kind, what: `${request.action} ${request.target}`, from: request.from, status: 'checking' });
+		const entry = this.record({
+			kind: request.kind,
+			morsel: request.from.morsel,
+			caller: request.caller,
+			chain: request.chain,
+			what: `${request.action} ${request.target}`,
+			from: request.from,
+			status: 'checking',
+		});
 		let classification;
 		try {
 			classification = await classify();
 		} catch (error) {
-			Object.assign(entry, { status: 'failed', detail: error.message });
+			this.update(entry, { status: 'failed', detail: error.message });
 			throw error;
 		}
-		entry.what = classification.display?.title ?? entry.what;
+		this.update(entry, { what: classification.display?.title ?? entry.what });
 		const decision = await this.#decide(request, classification, entry, signal);
 		if (decision.how) {
 			entry.decision = decision.how;
 		}
 		if (!decision.allowed) {
-			entry.status = decision.status;
+			this.update(entry, { status: decision.status });
 			throw new Error(decision.message);
 		}
-		entry.status = 'in progress';
+		this.update(entry, { status: 'in progress' });
 		const started = Date.now();
 		try {
 			const { result, summary } = await execute(classification.checked, signal);
-			Object.assign(entry, { status: 'ok', ms: Date.now() - started, summary });
+			this.update(entry, { status: 'ok', ms: Date.now() - started, summary });
 			return result;
 		} catch (error) {
-			entry.ms = Date.now() - started;
 			if (signal.aborted) {
-				entry.status = 'cancelled';
+				this.update(entry, { status: 'cancelled', ms: Date.now() - started });
 				throw new Error('The Morsel cancelled the request.');
 			}
-			Object.assign(entry, { status: error.status ?? 'failed', detail: error.detail ?? error.message });
+			this.update(entry, { status: error.status ?? 'failed', ms: Date.now() - started, detail: error.detail ?? error.message });
 			throw error;
 		}
 	}
@@ -90,19 +114,26 @@ export class RequestManager {
 			return { allowed: true, how: `Allowed by rule: ${reason}` };
 		}
 		if (verdict === 'ask-sticky') {
-			// If the approvals file can't be read, no remembered approval applies and the user is asked.
-			const grants = await this.grants.list().catch(() => []);
-			const grant = grants.find(each => this.#covers(each, request, classification));
+			const grant = (await this.#approvalsFor(request.from.morsel)).find(each => this.#covers(each, request, classification));
 			if (grant) {
 				return { allowed: true, how: `Remembered approval: ${this.describe(grant)}` };
 			}
 		}
 		if (verdict === 'ask' || verdict === 'ask-sticky') {
-			entry.status = 'waiting for approval';
+			this.update(entry, { status: 'waiting for approval' });
 			return this.#ask(request, classification, signal);
 		}
 		const why = verdict === 'block' ? reason : `unknown verdict "${verdict}"`;
 		return { allowed: false, status: 'blocked', how: why, message: `The request to ${request.target} was blocked: ${why}.` };
+	}
+
+	// The remembered approvals that could cover a Morsel's requests, in any chat: its own,
+	// marked with its ID, and those for any Morsel. One that can't be read doesn't apply, so the
+	// user is asked.
+	async #approvalsFor(morsel) {
+		const any = (await this.grants.list().catch(() => [])).filter(grant => grant.morsel === '*');
+		const own = morsel === undefined ? [] : await this.morsels.approvals(morsel).catch(() => []);
+		return [...own.map(approval => ({ ...approval, morsel })), ...any];
 	}
 
 	#covers(grant, request, classification) {
@@ -163,29 +194,52 @@ export class RequestManager {
 	}
 
 	#changed() {
-		this.#version++;
 		for (const wake of [...this.#watchers]) {
 			wake();
 		}
 	}
 
-	// The prompts that requests from one Morsel frame are waiting on, and the version they're
-	// at. With `wait` and the version the frame already has, holds until they may have changed,
-	// `waitMs` passes or `signal` aborts.
-	async watch(caller, version, { wait = false, waitMs = WATCH_MS, signal } = {}) {
-		if (wait && version === this.#version && !signal?.aborted) {
-			await new Promise(resolve => {
-				const done = () => {
-					clearTimeout(timer);
-					signal?.removeEventListener('abort', done);
-					this.#watchers.delete(done);
-					resolve();
-				};
-				const timer = setTimeout(done, waitMs);
-				this.#watchers.add(done);
-				signal?.addEventListener('abort', done, { once: true });
-			});
+	// What one Morsel frame's page shows: the prompts the frame's requests are waiting on, the
+	// Morsel's recent activity in this chat, and the remembered approvals that apply to it in
+	// this chat. morsel is the Morsel's ID, if it has one; otherwise its activity is matched by
+	// the frame. The result's version changes whenever what it shows does. With `wait` and the
+	// version the page already has, holds until it changes, `waitMs` passes or `signal` aborts.
+	async watch({ caller, morsel }, version, { wait = false, waitMs = WATCH_MS, signal } = {}) {
+		// The listener is in place before each look, so a change during one isn't missed.
+		let dirty = false;
+		let ended = !wait;
+		let wake;
+		const listener = () => {
+			dirty = true;
+			wake?.();
+		};
+		const end = () => {
+			ended = true;
+			wake?.();
+		};
+		this.#watchers.add(listener);
+		const timer = wait ? setTimeout(end, waitMs) : undefined;
+		signal?.addEventListener('abort', end, { once: true });
+		try {
+			for (;;) {
+				dirty = false;
+				const view = await this.#view(caller, morsel);
+				if (ended || signal?.aborted || view.version !== version) {
+					return view;
+				}
+				if (!dirty) {
+					await new Promise(resolve => wake = resolve);
+					wake = undefined;
+				}
+			}
+		} finally {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', end);
+			this.#watchers.delete(listener);
 		}
+	}
+
+	async #view(caller, morsel) {
 		const prompts = [...this.#pending.values()]
 			.filter(prompt => prompt.callers.includes(caller))
 			.map(({ id, time, request, classification }) => ({
@@ -198,7 +252,19 @@ export class RequestManager {
 				display: classification.display,
 				scopes: classification.scopes,
 			}));
-		return { version: this.#version, prompts };
+		const activity = this.log
+			.filter(entry => morsel !== undefined ? entry.morsel === morsel : entry.morsel === undefined && entry.caller === caller)
+			.map(({ from, caller: _caller, ...entry }) => entry);
+		const approvals = (await this.#approvalsFor(morsel))
+			.filter(grant => grant.chat === '*' || grant.chat === this.chat)
+			.map(grant => ({ id: grant.id, label: grant.label, where: this.#where(grant), own: grant.morsel !== '*' }));
+		const view = { prompts, activity, approvals };
+		return { version: createHash('sha256').update(JSON.stringify(view)).digest('base64url').slice(0, 16), ...view };
+	}
+
+	// This chat's activity, newest last, for the model: all of it, or one Morsel's.
+	activity(morsel, limit = 50) {
+		return this.log.filter(entry => morsel === undefined || entry.morsel === morsel).slice(-limit);
 	}
 
 	// choice: { answer: 'once' | 'deny' | 'remember', scope, morsel: 'this' | 'any', chat: 'this' | 'all' }.
@@ -224,14 +290,11 @@ export class RequestManager {
 		if (thisMorsel && request.from.morsel === undefined) {
 			throw new Error("This request doesn't say which Morsel it's from, so it can't be allowed for just that Morsel.");
 		}
-		const grant = await this.grants.add({
-			kind: request.kind,
-			key: scope.key,
-			label: scope.label,
-			chat: choice.chat === 'all' ? '*' : this.chat,
-			morsel: thisMorsel ? request.from.morsel : '*',
-			...(thisMorsel && { morselTitle: request.from.morselTitle }),
-		});
+		const approval = { kind: request.kind, key: scope.key, label: scope.label, chat: choice.chat === 'all' ? '*' : this.chat };
+		const grant = thisMorsel
+			? { ...await this.morsels.addApproval(request.from.morsel, approval), morsel: request.from.morsel }
+			: await this.grants.add({ ...approval, morsel: '*' });
+		this.record({ kind: 'approval', morsel: request.from.morsel, caller: request.caller, action: 'remembered', what: this.describe(grant) });
 		this.#close(prompt, { allowed: true, how: `You allowed it from now on: ${this.describe(grant)}` });
 		// Other requests waiting for an answer that the new approval covers go ahead too.
 		for (const other of [...this.#pending.values()]) {
@@ -241,12 +304,18 @@ export class RequestManager {
 		}
 	}
 
-	async revoke(id) {
-		await this.grants.remove(id);
+	// Revokes an approval for any Morsel, or with `morsel`, one of that Morsel's own approvals.
+	async revoke(id, morsel) {
+		const removed = morsel === undefined
+			? (await this.grants.removeWhere(grant => grant.id === id && grant.morsel === '*'))[0]
+			: await this.morsels.removeApproval(morsel, id);
+		if (removed) {
+			this.record({ kind: 'approval', morsel, action: 'revoked', what: this.describe({ ...removed, morsel: morsel ?? '*' }) });
+		}
 	}
 
 	// Describes an approval that covers a request, so "this Morsel" is the Morsel the request
-	// says it's from.
+	// is from.
 	describe(grant) {
 		return `${grant.label} (${grant.morsel === '*' ? 'any Morsel' : 'this Morsel'}, ${this.#where(grant)})`;
 	}
@@ -255,20 +324,41 @@ export class RequestManager {
 		return grant.chat === '*' ? 'all chats' : grant.chat === this.chat ? 'this chat' : 'another chat';
 	}
 
-	// What the panel shows: this chat's log and all remembered approvals.
+	// What the canvas shows: the remembered approvals for any Morsel.
 	async state() {
 		let grants = [];
 		let grantsError;
 		try {
-			grants = (await this.grants.list()).map(grant => ({ ...grant, where: this.#where(grant) }));
+			grants = (await this.grants.list())
+				.filter(grant => grant.morsel === '*')
+				.map(grant => ({ ...grant, where: this.#where(grant) }));
 		} catch (error) {
 			grantsError = `Couldn't read ${this.grants.file}: ${error.message}`;
 		}
-		return {
-			entries: this.log,
-			grants,
-			grantsFile: this.grants.file,
-			grantsError,
-		};
+		return { grants, grantsFile: this.grants.file, grantsError };
 	}
+}
+
+// Moves approvals for one Morsel out of the shared grants file into that Morsel's record, where
+// they're kept now. Approvals for a Morsel that isn't stored are dropped, so it asks again.
+// Running it again after it stopped partway does the rest.
+export async function moveMorselGrants(grants, morsels) {
+	const moved = new Set();
+	for (const grant of (await grants.list()).filter(each => each.morsel !== '*')) {
+		const stored = await morsels.get(grant.morsel).catch(() => undefined);
+		try {
+			if (stored) {
+				const { id, created, kind, key, label, chat } = grant;
+				await morsels.addApproval(grant.morsel, { id, created, kind, key, label, chat });
+			}
+			moved.add(grant.id);
+		} catch {
+			// Left in the grants file, where it no longer applies, until a later run moves it.
+		}
+	}
+	await grants.removeWhere(grant => moved.has(grant.id));
+}
+
+function logOwner(entry) {
+	return entry.morsel ?? entry.caller ?? '';
 }

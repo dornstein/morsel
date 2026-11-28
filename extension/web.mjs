@@ -107,7 +107,7 @@ const DECODERS = new Map([
 export function sendWeb({ method, headers, body }, { url, addresses }, signal, timeoutMs) {
 	const timeout = AbortSignal.timeout(timeoutMs);
 	return new Promise((resolve, reject) => {
-		// The message is for the Morsel; detail is for the trace, which already shows the URL.
+		// The message is for the Morsel; detail is for its activity, which already shows the URL.
 		const fail = error => reject(timeout.aborted
 			? Object.assign(new Error(`${url} didn't respond within ${timeoutMs / 1000} seconds.`), {
 				status: 'timed out',

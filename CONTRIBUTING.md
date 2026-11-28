@@ -1,0 +1,73 @@
+# Contributing to Morsel
+
+[Home](README.md)
+
+To build a mini-app rather than change the extension, use the [authoring skill](extension/skills/morsel/SKILL.md).
+
+## Development setup
+
+From the repository root, with Node.js and npm:
+
+```sh
+npm install
+npm run build
+```
+
+The [build](scripts/build.mjs) targets Node 20 and writes `dist/morsel`, bundling runtime dependencies but leaving the host-provided Copilot SDK external. Dependencies are listed in [package.json](package.json); npm uses your configured registry.
+
+Run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. See [host requirements](docs/users.md#set-up).
+
+## Source map
+
+- Runtime and tools: [extension.mjs](extension/extension.mjs), [server.js](src/server.js).
+- UI: [shell.html](src/shell.html) for mini-apps; [canvas.html](extension/canvas.html) for the shared collection and Help.
+- State: [morsels.mjs](extension/morsels.mjs), [history.mjs](extension/history.mjs), [files.mjs](extension/files.mjs).
+- Requests: [requests.mjs](extension/requests.mjs), [grants.mjs](extension/grants.mjs), [web.mjs](extension/web.mjs).
+
+## Validate changes
+
+Run the tests covering your change, for example:
+
+```sh
+node --test extension/morsels.test.mjs extension/history.test.mjs
+```
+
+For all existing tests:
+
+```sh
+node --test extension/*.test.mjs src/*.test.mjs
+npm run build
+```
+
+For UI changes, check affected layouts, themes, keyboard access, errors, and pinned updates in the host. A standalone page does not verify sandboxing or approvals.
+
+## Design rules
+
+- Keep the extension generic; app-specific code and libraries belong in each app's self-contained HTML.
+- Use `morsel.fetch` for web access; never bypass approvals.
+- Preserve ownership, in-place updates, approvals, and isolation. See [How it works](docs/how-it-works.md).
+- Follow host themes and accessibility. Keep app content primary.
+- Update the relevant audience guide, in-app Help, or authoring skill when behavior changes. Keep the skill self-contained.
+
+## Skill loading limitation
+
+The build copies the authoring skill into `dist/morsel/skills`. Current runtimes reject extension-provided `joinSession({ skills: { directories } })`, so do not reintroduce that startup-breaking option. The skill must currently be installed where Copilot looks for skills.
+
+## Brand icon
+
+The standard mark is a chat bubble containing three app panels: conversation becoming software.
+
+- [Canonical SVG](docs/assets/morsel.svg) inherits `currentColor` when inline; [inverse SVG](docs/assets/morsel-inverse.svg) is white for dark surfaces. Images do not inherit surrounding text color.
+- Use 16-24px beside labels, 32-64px for larger placements. 12px loses interior detail.
+- Preserve geometry, transparency, and scaled strokes. Do not use the logo as an approval or status indicator.
+- Beside a label, use `aria-hidden="true"` (inline) or `alt=""` (image). Give standalone controls an accessible action name.
+
+<details>
+<summary>Actual-size icon previews (12-64px)</summary>
+
+
+| 12px | 16px | 20px | 24px | 32px | 48px | 64px |
+| --- | --- | --- | --- | --- | --- | --- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="12" height="12" alt="Morsel at 12px"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="16" height="16" alt="Morsel at 16px"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="20" height="20" alt="Morsel at 20px"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="24" height="24" alt="Morsel at 24px"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="32" height="32" alt="Morsel at 32px"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="48" height="48" alt="Morsel at 48px"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/morsel-inverse.svg"><img src="docs/assets/morsel.svg" width="64" height="64" alt="Morsel at 64px"></picture> |
+
+</details>

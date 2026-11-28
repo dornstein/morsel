@@ -32,6 +32,7 @@ await build({
 for (const file of ['src/shell.html', 'extension/canvas.html']) {
 	await cp(path.join(root, file), path.join(out, path.basename(file)));
 }
+await cp(path.join(root, 'extension', 'skills'), path.join(out, 'skills'), { recursive: true });
 console.log(`Built ${out}`);
 
 if (process.argv.includes('--install')) {

@@ -10,12 +10,8 @@
 		--muted: color-mix(in srgb, CanvasText 62%, transparent);
 		--line: color-mix(in srgb, CanvasText 14%, transparent);
 		--line-strong: color-mix(in srgb, CanvasText 28%, transparent);
-		--surface: color-mix(in srgb, CanvasText 5%, Canvas);
-		--ok: light-dark(#1a7f37, #3fb950);
 		--bad: light-dark(#cf222e, #f85149);
-		--warn: light-dark(#9a6700, #d29922);
 		--info: light-dark(#0969da, #4493f8);
-		--accent: light-dark(#0969da, #1f6feb);
 		--mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
 	}
 	body { margin: 0; font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; background: Canvas; color: CanvasText; }
@@ -28,36 +24,49 @@
 	.empty { color: var(--muted); }
 	.error { color: var(--bad); white-space: pre-wrap; }
 	.error:empty { display: none; }
-	code, .mono { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
-	.mono { word-break: break-all; }
+	code { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 	:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
 	button { font: inherit; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
 	button:hover:not(:disabled) { background: color-mix(in srgb, CanvasText 8%, transparent); }
 	button:disabled { opacity: .5; cursor: default; }
-
-	.pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--tone, var(--muted)); background: color-mix(in srgb, var(--tone, CanvasText) 14%, transparent); }
-	.tone-ok { --tone: var(--ok); }
-	.tone-bad { --tone: var(--bad); }
-	.tone-warn { --tone: var(--warn); }
-	.tone-info { --tone: var(--info); }
-
-	#trace-list { margin: 0; padding: 0; list-style: none; }
-	#trace-list li { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-	#trace-list li > * { grid-column: 1; min-width: 0; }
-	#trace-list time { grid-column: 2; grid-row: 1; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-	#trace-list .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; color: var(--muted); }
-	#trace-list .decision { margin-top: 2px; color: var(--muted); overflow-wrap: anywhere; }
-	#trace-list .problem { margin-top: 2px; overflow-wrap: anywhere; }
-	#trace-list li.morsel { padding: 6px 0; }
-	#trace-list li.morsel .shown { font-weight: 600; }
-	#trace-list li.morsel .shown span { color: var(--muted); font-weight: normal; }
 
 	table { width: 100%; border-collapse: collapse; }
 	th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 	th { font-weight: 600; color: var(--muted); }
 	td.time { white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
 	td.what { overflow-wrap: anywhere; }
-	#remembered .storage-note { margin: 12px 0 0; }
+	#approvals .storage-note { margin: 12px 0 0; }
+	.cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); align-items: start; gap: 12px; }
+	.card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; }
+	.card:has(.open:hover:not(:disabled)) { border-color: var(--line-strong); background: color-mix(in srgb, CanvasText 4%, Canvas); }
+	.card:has(.open:focus-visible) { outline: 2px solid var(--info); outline-offset: 2px; }
+	.rail { display: flex; align-items: flex-start; gap: 2px; padding: 4px 4px 5px 8px; border-bottom: 1px solid var(--line); }
+	.rail-text { flex: 1; min-width: 0; }
+	/* The title is the card's button: it stretches over the whole card, so choosing anywhere on
+	   the card clones the Morsel. The rail's other buttons sit above it. */
+	.open { display: block; width: 100%; padding: 0; border: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 600; }
+	.open::after { content: ''; position: absolute; inset: 0; }
+	.open:hover:not(:disabled) { background: none; }
+	.open:focus-visible { outline: none; }
+	.open:disabled { opacity: 1; }
+	.card-meta, .card-status { color: var(--muted); font-size: 11px; line-height: 1.4; }
+	.card-meta[hidden], .card-status[hidden], .confirm[hidden] { display: none; }
+	.card-status:empty { display: none; }
+	/* Removing asks first, in place of the second line. While it asks, the card doesn't clone. */
+	.confirm { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 11px; line-height: 1.4; }
+	.confirm button { padding: 0 4px; font-size: 11px; line-height: 13px; }
+	.confirm .yes { border-color: var(--bad); color: var(--bad); }
+	.card.confirming .open::after { display: none; }
+	.card-status.error { color: var(--bad); }
+	.badge { margin-left: 4px; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 10px; }
+	.badge[hidden] { display: none; }
+	.icon { position: relative; z-index: 1; flex: none; padding: 0 4px; border: 0; font-size: 15px; line-height: 1.3; color: var(--muted); }
+	.star[aria-pressed="true"] { color: light-dark(#9a6700, #d29922); }
+	/* The picture sets the box's height, so there's no empty space under it; a tall one shows its top. */
+	.thumb { background: color-mix(in srgb, CanvasText 5%, Canvas); }
+	.thumb img { display: block; width: 100%; height: auto; max-height: 320px; object-fit: cover; object-position: top; }
+	.thumb .empty { display: block; padding: 20px 8px; text-align: center; font-size: 12px; }
+	#morsels h2 { font-size: 13px; margin: 16px 0 8px; }
 	#help h2 { font-size: 15px; margin: 18px 0 6px; }
 	#help h2:first-child { margin-top: 0; }
 	#help p, #help li { max-width: 70ch; }
@@ -65,84 +74,75 @@
 </head>
 <body>
 <nav>
-	<a href="#trace" data-page="trace">Trace</a>
-	<a href="#remembered" data-page="remembered">Approvals</a>
+	<a href="#morsels" data-page="morsels">Morsels</a>
+	<a href="#approvals" data-page="approvals">Approvals</a>
 	<a href="#help" data-page="help">Help</a>
 </nav>
 <main>
-	<section id="trace">
-		<p class="empty" id="trace-empty">No Morsels in this chat yet. Ask for one, for example "show a countdown timer counting down from 100".</p>
-		<ol id="trace-list" hidden></ol>
+	<section id="morsels">
+		<p>Morsels from every chat on this computer. Choose one to clone it into this chat: a copy you can change without affecting the original.</p>
+		<p class="error" id="morsels-error" hidden></p>
+		<p class="empty" id="morsels-empty" hidden>No Morsels yet. Ask for one in the chat, for example "Show a countdown timer counting down from 100."</p>
+		<div id="kept-group" hidden>
+			<h2>Kept</h2>
+			<ul class="cards" id="kept-cards"></ul>
+		</div>
+		<div id="recent-group" hidden>
+			<h2>Recent</h2>
+			<ul class="cards" id="recent-cards"></ul>
+		</div>
 	</section>
-	<section id="remembered" hidden>
-		<p>Requests covered by a remembered approval go ahead without asking.</p>
+	<section id="approvals" hidden>
+		<p>Approvals for any Morsel. Requests they cover go ahead without asking. Each Morsel lists its own approvals below it, where you can revoke them.</p>
 		<p class="error" id="grants-error" hidden></p>
-		<p class="empty" id="grants-empty">No remembered approvals. Choose <strong>Remember and allow</strong> when a Morsel asks to send a request.</p>
+		<p class="empty" id="grants-empty">No approvals for any Morsel. To add one, choose <strong>Allow Always</strong> for any Morsel when a Morsel asks to send a request.</p>
 		<table id="grants-table" hidden>
-			<thead><tr><th>Allows</th><th>For</th><th>In</th><th>Since</th><th></th></tr></thead>
+			<thead><tr><th>Allows</th><th>In</th><th>Since</th><th></th></tr></thead>
 			<tbody></tbody>
 		</table>
-		<p class="storage-note">Remembered approvals are shared by all chats on this computer and stored in <code id="grants-file"></code>.</p>
+		<p class="storage-note">They're shared by all chats on this computer and stored in <code id="grants-file"></code>.</p>
 	</section>
 	<section id="help" hidden>
-		<h2>What a Morsel is</h2>
-		<p>A Morsel is a small, live mini-app that appears inside a chat response: a countdown timer, a clock, a chart, a status panel. Copilot writes it on the spot when you ask for one.</p>
+		<h2>Create and use</h2>
+		<p>Ask Copilot for a mini-app: "Show a countdown timer counting down from 100." Use it inside chat or pin it in a side view.</p>
+		<p>Ask for changes in the same chat, such as "Add a pause button." Copilot updates the app in place, restarting its state but keeping its approvals. Other chats must clone it.</p>
 
-		<h2>Getting one</h2>
-		<p>Ask in the chat. For example:</p>
+		<h2>Keep and clone</h2>
+		<p>On <strong>Morsels</strong>, choose a card to clone its latest app and applicable approvals into this chat. Changes to the copy don't affect the original.</p>
+		<p>Choose the star to keep it, or <strong>✕</strong> then <strong>Remove from list</strong> to remove the entry without deleting the stored app.</p>
+
+		<h2>Approve web requests</h2>
+		<p>A prompt above the app offers <strong>Allow once</strong>, <strong>Deny</strong>, or <strong>Allow Always</strong> (HTTPS). Before remembering permission, read the tooltip; the arrow chooses:</p>
 		<ul>
-			<li>"Show a countdown timer counting down from 100."</li>
-			<li>"Show a Morsel with the latest commits to microsoft/vscode, refreshing every minute."</li>
+			<li><strong>Requests:</strong> exact method and URL, origin, or site and subdomains.</li>
+			<li><strong>Morsels:</strong> this one or any.</li>
+			<li><strong>Chats:</strong> this one or all.</li>
+		</ul>
+		<p>Selector changes grant nothing until you click <strong>Allow Always</strong>. Unencrypted HTTP requires approval every time. Unsupported schemes, embedded credentials, and local/private or special-use destinations are blocked, except for the NAT64 gap below.</p>
+		<p>Move over or tab into the app to reveal <strong>Approvals</strong>. Revoke its own permissions there; revoke permissions for <strong>any Morsel</strong> on this canvas's <strong>Approvals</strong> page. Revocation affects future requests.</p>
+
+		<h2>Troubleshoot</h2>
+		<ul>
+			<li><strong>Nothing appears:</strong> enable <code>chat.mcp.apps.enabled</code>, reload extensions or start a new chat, then ask Copilot to show the app.</li>
+			<li><strong>A request fails:</strong> open the app's <strong>Trace</strong> or ask Copilot to inspect its activity. Unanswered approvals time out after two minutes.</li>
+			<li><strong>Already shown:</strong> ask to update it. Apps made before storage support must be recreated.</li>
 		</ul>
 
-		<h2>How it works</h2>
-		<p>Copilot writes the Morsel as one HTML page and passes it to the <code>create_morsel</code> tool, which adds a tool for showing that Morsel. The chat shows it in a sandboxed frame. The frame can't reach the network or your files directly. The Morsel's own code runs in a second sandboxed frame inside it, with an origin of its own, so it can't reach the page around it or other Morsels, and can't use browser storage such as <code>localStorage</code>.</p>
-
-		<h2>Getting data</h2>
-		<p>A Morsel gets data from the web with <code>morsel.fetch(url, options)</code>, which works like the browser's <code>fetch</code>. The Morsel can't send the request itself: it goes to the Morsel extension, which checks it and sends it from your machine only if it's allowed. The prompt is on the page around the Morsel's own frame, so a Morsel's own code can't answer for you.</p>
-
-		<h2>Approving requests</h2>
-		<p>When a request needs your approval, a prompt appears in the Morsel that sent it, above the Morsel's content. You can choose:</p>
+		<h2>Limits and risks</h2>
+		<p>Apps run only while their chat is open. Reopening, updating, or returning to older offscreen apps can reset their state. They can't access files or browser storage. Web requests don't include browser sign-ins.</p>
+		<p>Titles and pictures are shared across all chats and workspaces on this computer; Copilot can list and clone them. Trace omits request/response bodies and clears on extension restart.</p>
+		<p>Only run apps from prompts and content you trust:</p>
 		<ul>
-			<li><strong>Allow once</strong>: send this request only.</li>
-			<li><strong>Deny</strong>: don't send it. The Morsel gets an error.</li>
-			<li><strong>Remember and allow</strong> (https only): send it, and from now on send matching requests without asking. Choose what to allow (the exact method and URL, any request to the origin such as <code>https://api.github.com</code>, or any https request to the site and its subdomains such as <code>github.com</code>), which Morsel it's for (this Morsel or any Morsel) and in which chats (this chat or all chats).</li>
-		</ul>
-		<p>If you don't answer within two minutes, the Morsel gets an error. A Morsel scrolled out of view still waits for your answer; the trace shows its request as waiting for approval. Identical requests waiting at the same time share one prompt, which shows in each Morsel that sent one. A redirect is checked like a new request.</p>
-
-		<h2>Blocked automatically</h2>
-		<p>These requests are never sent, whatever you've remembered:</p>
-		<ul>
-			<li>URLs that aren't http or https.</li>
-			<li>URLs with a user name or password in them.</li>
-			<li>Requests to this computer or a private network, such as <code>localhost</code>, <code>192.168.1.1</code>, or a name that resolves to one of those. An allowed request is sent only to the addresses that were checked.</li>
-		</ul>
-		<p>Plain http requests aren't encrypted, so they can only be allowed once.</p>
-
-		<h2>Remembered approvals</h2>
-		<p>The Approvals tab lists them; use <strong>Revoke</strong> to remove one. A Morsel is identified by its HTML, so if Copilot changes a Morsel's HTML, it's a new Morsel and approvals for "this Morsel" don't apply to it.</p>
-
-		<h2>Who a request is from</h2>
-		<p>Each request carries the ID of the Morsel it came from, shown as "Says it's from". The page around the Morsel's own frame adds it, so the Morsel's code can't change it or send requests as another Morsel.</p>
-
-		<h2>Known risk: WebRTC</h2>
-		<p>The chat's sandbox blocks a Morsel's own network requests, but not WebRTC connections. A hostile Morsel could use WebRTC to send data it has (such as data you allowed it to fetch) to a server without asking. Only ask for Morsels from prompts and content you trust.</p>
-
-		<h2>Known risk: prompt timing</h2>
-		<p>A Morsel decides when it sends a request, so it can make its prompt appear just as you're about to click where the prompt's buttons will be. Read a prompt before you answer it.</p>
-
-		<h2>Good to know</h2>
-		<ul>
-			<li>Morsels only run while their chat is open, and start over when the chat is reopened.</li>
-			<li>The Morsels in the latest response and the last 3 others in the chat keep running while scrolled out of view. Older Morsels start over when they scroll back into view.</li>
-			<li>Each chat has its own trace. It lists the Morsels shown and updated and the requests they made (what, who it says it's from, what decided it, HTTP status, size, how long the request took, outcome), but never request or response contents. It's kept in memory and cleared when the chat's extensions restart.</li>
+			<li><strong>WebRTC</strong> can send data without approval; the host doesn't block it.</li>
+			<li><strong>Prompt timing:</strong> apps can show a prompt just as you click. Read it before answering.</li>
+			<li><strong>NAT64</strong> addresses embedding private IPv4 addresses aren't blocked.</li>
 		</ul>
 	</section>
 </main>
 <script>
-	const pages = ['trace', 'remembered', 'help'];
+	const pages = ['morsels', 'approvals', 'help'];
 	function showPage() {
-		const current = pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'trace';
+		const current = pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : pages[0];
 		for (const name of pages) {
 			document.getElementById(name).hidden = name !== current;
 			document.querySelector(`nav a[data-page="${name}"]`).classList.toggle('active', name === current);
@@ -171,79 +171,9 @@
 		return td;
 	}
 
-	const tones = {
-		ok: 'ok', shown: 'ok', updated: 'ok',
-		blocked: 'bad', failed: 'bad', 'timed out': 'bad',
-		denied: 'warn',
-		checking: 'info', 'waiting for approval': 'info', 'in progress': 'info', showing: 'info', updating: 'info',
-	};
-
-	function pill(status) {
-		return element('span', tones[status] ? `pill tone-${tones[status]}` : 'pill', status);
-	}
-
-	function duration(ms) {
-		if (ms < 1000) {
-			return `${ms} ms`;
-		}
-		if (ms < 60_000) {
-			return `${(ms / 1000).toFixed(1)} s`;
-		}
-		return `${Math.floor(ms / 60_000)} min ${Math.round(ms % 60_000 / 1000)} s`;
-	}
-
-	const sentence = text => text.charAt(0).toUpperCase() + text.slice(1);
-
-	function traceItem(entry) {
-		const item = element('li', entry.kind === 'morsel' ? 'morsel' : undefined);
-		const time = element('time', undefined, new Date(entry.time).toLocaleTimeString());
-		time.dateTime = entry.time;
-		if (entry.kind === 'morsel') {
-			const done = entry.action ?? 'shown';
-			const shown = element('div', 'shown');
-			shown.append(element('span', undefined, `Morsel ${done}: `), entry.title);
-			item.append(shown, time);
-			if (entry.status !== done) {
-				const meta = element('div', 'meta');
-				meta.append(pill(entry.status));
-				item.append(meta);
-			}
-		} else {
-			const meta = element('div', 'meta');
-			const facts = [entry.summary, entry.ms !== undefined && duration(entry.ms), entry.from?.morselTitle ? `Says it's from “${entry.from.morselTitle}”` : "Doesn't say which Morsel"];
-			meta.append(pill(entry.status), ...facts.filter(Boolean).map(text => element('span', undefined, text)));
-			item.append(element('div', 'mono', entry.what), time, meta);
-			if (entry.decision) {
-				item.append(element('div', 'decision', sentence(entry.decision)));
-			}
-		}
-		if (entry.detail) {
-			item.append(element('div', 'problem', entry.detail));
-		}
-		return item;
-	}
-
-	// Rebuilt only when something changed, so text stays selectable between polls.
-	let shownTrace = '';
-	function renderTrace(entries) {
-		const key = JSON.stringify(entries);
-		if (key === shownTrace) {
-			return;
-		}
-		shownTrace = key;
-		const list = document.getElementById('trace-list');
-		document.getElementById('trace-empty').hidden = entries.length > 0;
-		list.hidden = entries.length === 0;
-		list.replaceChildren(...[...entries].reverse().map(traceItem));
-	}
-
-	async function post(url, body) {
-		const response = await fetch(url, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(body ?? {}),
-		});
-		if (!response.ok && response.status !== 404) {
+	async function post(url) {
+		const response = await fetch(url, { method: 'POST' });
+		if (!response.ok) {
 			throw new Error(await response.text() || `The extension answered ${response.status}.`);
 		}
 	}
@@ -267,7 +197,6 @@
 		for (const grant of grants) {
 			const row = body.insertRow();
 			cell(row, grant.label, 'what');
-			cell(row, grant.morsel === '*' ? 'any Morsel' : `the Morsel "${grant.morselTitle ?? 'untitled'}"`);
 			cell(row, grant.where);
 			cell(row, new Date(grant.created).toLocaleString(), 'time');
 			const actions = row.insertCell();
@@ -287,12 +216,180 @@
 		}
 	}
 
+	// One card per family, kept across refreshes and updated in place, so focus stays put. Errors
+	// from the card's own actions stay until the next one.
+	const cardNodes = new Map();
+
+	function when(iso) {
+		const date = new Date(iso);
+		const options = { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' };
+		if (date.getFullYear() !== new Date().getFullYear()) {
+			options.year = 'numeric';
+		}
+		return date.toLocaleString([], options);
+	}
+
+	function makeCard(family) {
+		const node = element('li', 'card');
+		const open = element('button', 'open');
+		const meta = element('div', 'card-meta');
+		const used = element('span');
+		const badge = element('span', 'badge', 'In this chat');
+		meta.append(used, badge);
+		const status = element('div', 'card-status');
+		status.setAttribute('role', 'status');
+		const confirm = element('div', 'confirm');
+		const yes = element('button', 'yes', 'Remove from list');
+		const no = element('button', 'no', 'Cancel');
+		confirm.append(yes, no);
+		const text = element('div', 'rail-text');
+		text.append(open, meta, status, confirm);
+		const remove = element('button', 'icon remove', '✕');
+		remove.title = 'Remove from the list (the Morsel isn\'t deleted)';
+		const star = element('button', 'icon star');
+		const rail = element('div', 'rail');
+		rail.append(text, remove, star);
+		const picture = element('div', 'thumb');
+		node.append(rail, picture);
+		const parts = { node, open, picture, used, meta, badge, star, remove, status, confirm, yes, error: '', busy: false, confirming: false, card: undefined, shown: '' };
+
+		async function act(action, button) {
+			parts.busy = true;
+			parts.error = '';
+			button.disabled = true;
+			update(parts);
+			try {
+				await post(`list/${encodeURIComponent(family)}/${action}`);
+			} catch (failure) {
+				parts.error = failure.message;
+			} finally {
+				parts.busy = false;
+				button.disabled = false;
+				parts.shown = '';
+				await refresh();
+				update(parts);
+			}
+		}
+		open.addEventListener('click', () => act('clone', open));
+		star.addEventListener('click', () => act(parts.card.kept ? 'unkeep' : 'keep', star));
+		function ask(on, focus) {
+			parts.confirming = on;
+			update(parts);
+			focus?.focus();
+		}
+		remove.addEventListener('click', () => ask(!parts.confirming, parts.confirming ? undefined : yes));
+		no.addEventListener('click', () => ask(false, remove));
+		yes.addEventListener('click', () => {
+			parts.confirming = false;
+			act('remove', remove);
+		});
+		node.addEventListener('keydown', event => {
+			if (event.key === 'Escape' && parts.confirming) {
+				ask(false, remove);
+			}
+		});
+		// Choosing anywhere else, or tabbing out of the card, cancels.
+		node.addEventListener('focusout', event => {
+			if (parts.confirming && !node.contains(event.relatedTarget)) {
+				ask(false);
+			}
+		});
+		return parts;
+	}
+
+	function update(parts) {
+		const { card } = parts;
+		const key = JSON.stringify([card, parts.error, parts.busy, parts.confirming]);
+		if (key === parts.shown) {
+			return;
+		}
+		parts.shown = key;
+		const image = parts.picture.querySelector('img');
+		if (card.thumbnail && image?.getAttribute('src') !== card.thumbnail) {
+			const next = element('img');
+			next.src = card.thumbnail;
+			next.alt = `Picture of ${card.title}`;
+			parts.picture.replaceChildren(next);
+		} else if (!card.thumbnail && !parts.picture.querySelector('.empty')) {
+			parts.picture.replaceChildren(element('span', 'empty', 'No picture yet'));
+		}
+		const cloning = card.clone?.status === 'cloning';
+		parts.open.textContent = card.title;
+		parts.open.disabled = parts.busy || cloning || parts.confirming;
+		parts.open.title = parts.confirming ? '' : cloning ? 'Cloning it into this chat…' : `Clone "${card.title}" into this chat`;
+		parts.node.classList.toggle('confirming', parts.confirming);
+		parts.confirm.hidden = !parts.confirming;
+		parts.yes.setAttribute('aria-label', `Remove "${card.title}" from the list`);
+		parts.remove.setAttribute('aria-expanded', String(parts.confirming));
+		parts.open.setAttribute('aria-label', `Clone "${card.title}" into this chat`);
+		parts.used.textContent = card.used ? when(card.used) : '';
+		parts.badge.hidden = !card.inChat;
+		parts.remove.setAttribute('aria-label', `Remove "${card.title}" from the list`);
+		parts.star.textContent = card.kept ? '★' : '☆';
+		parts.star.setAttribute('aria-pressed', String(card.kept));
+		parts.star.setAttribute('aria-label', `Keep "${card.title}" in the list`);
+		parts.star.title = card.kept ? 'Kept: choose to stop keeping it' : 'Keep it in the list';
+		let message = parts.error;
+		if (!message && cloning) {
+			message = 'Copilot is cloning it into this chat…';
+		} else if (!message && card.clone?.status === 'cloned') {
+			message = 'Cloned into this chat.';
+		} else if (!message && card.clone?.status === 'failed') {
+			message = card.clone.detail || 'Couldn\'t clone it.';
+		}
+		// A message takes the place of the second line.
+		parts.status.textContent = message;
+		parts.status.classList.toggle('error', Boolean(parts.error) || card.clone?.status === 'failed');
+		parts.status.hidden = parts.confirming;
+		parts.meta.hidden = Boolean(message) || parts.confirming;
+	}
+
+	function place(list, cards) {
+		const nodes = cards.map(card => {
+			let parts = cardNodes.get(card.family);
+			if (!parts) {
+				parts = makeCard(card.family);
+				cardNodes.set(card.family, parts);
+			}
+			parts.card = card;
+			update(parts);
+			return parts.node;
+		});
+		const current = [...list.children];
+		if (nodes.length !== current.length || nodes.some((node, index) => node !== current[index])) {
+			// Moving a card loses focus, so it goes back to where it was.
+			const focused = document.activeElement;
+			list.replaceChildren(...nodes);
+			if (focused && focused !== document.activeElement && focused.isConnected) {
+				focused.focus();
+			}
+		}
+	}
+
+	function renderMorsels({ morsels = [], morselsError }) {
+		const problem = document.getElementById('morsels-error');
+		problem.hidden = !morselsError;
+		problem.textContent = morselsError ?? '';
+		document.getElementById('morsels-empty').hidden = morsels.length > 0 || Boolean(morselsError);
+		const kept = morsels.filter(card => card.kept);
+		const recent = morsels.filter(card => !card.kept);
+		document.getElementById('kept-group').hidden = kept.length === 0;
+		document.getElementById('recent-group').hidden = recent.length === 0;
+		place(document.getElementById('kept-cards'), kept);
+		place(document.getElementById('recent-cards'), recent);
+		for (const family of cardNodes.keys()) {
+			if (!morsels.some(card => card.family === family)) {
+				cardNodes.delete(family);
+			}
+		}
+	}
+
 	async function refresh() {
 		try {
 			const response = await fetch('state.json', { cache: 'no-store' });
 			if (response.ok) {
 				const state = await response.json();
-				renderTrace(state.entries);
+				renderMorsels(state);
 				renderGrants(state);
 			}
 		} catch {
