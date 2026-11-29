@@ -83,7 +83,7 @@ Activity is memory-only: up to 50 entries per Morsel and 1,000 per chat, cleared
 
 ## Canvas
 
-The [canvas](../extension/canvas.html) is optional and starts a local server when opened. It shows the current chat's workspace: its Morsels list, and the approvals for any Morsel that can apply there. It refreshes cards in place, preserving focus. Choosing a card's **Clone** button queues a clone-and-show request to the current chat; only the ID enters the prompt. The rest of the card does not activate cloning.
+The [canvas](../extension/canvas.html) is optional and starts a local server when opened. It shows the current chat's workspace: its Morsels list, and the approvals for any Morsel that can apply there. It refreshes cards in place, preserving focus. Choosing a card's clone button queues a clone-and-show request to the current chat; only the ID enters the prompt. The rest of the card does not activate cloning.
 
 The shell requests thumbnails from the app and accepts only requested PNGs for the latest version, at most 1 MB. The app draws a script-free copy at up to 480px wide, cropped to 4:3; video, WebGL, and scroll positions may differ.
 

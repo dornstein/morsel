@@ -23,7 +23,7 @@ Ask **"Show a countdown timer counting down from 100."** Use it in chat or pin i
 
 Open **Add Tab > Canvas > Morsel**, or ask Copilot to open the Morsel canvas:
 
-- Choose **Clone** on a card to clone it into this chat. Clicking or double-clicking elsewhere on the card does not clone it. Changes to the copy do not affect the original.
+- Choose the clone button (a chat bubble with a plus) on a card to clone it into this chat. Clicking or double-clicking elsewhere on the card does not clone it. Changes to the copy do not affect the original.
 - Choose the star to keep it. **Recent** shows up to 16 other Morsels.
 - Choose **✕**, then **Remove from list**, to remove the entry, not delete its stored app.
 

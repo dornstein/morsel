@@ -465,7 +465,7 @@ const PAGES = ['morsels', 'approvals', 'help'];
 const canvas = createCanvas({
 	id: 'morsel',
 	displayName: 'Morsel',
-	description: 'Lists the Morsels used in this chat\'s workspace (kept ones and the most recently used) as cards with pictures and Clone buttons, lists the remembered approvals for any Morsel that can apply in this workspace, with Revoke, and has help on how Morsels work. Each Morsel shows its own activity and approvals below it.',
+	description: 'Lists the Morsels used in this chat\'s workspace (kept ones and the most recently used) as cards with pictures and clone buttons, lists the remembered approvals for any Morsel that can apply in this workspace, with Revoke, and has help on how Morsels work. Each Morsel shows its own activity and approvals below it.',
 	inputSchema: {
 		type: 'object',
 		properties: { page: { type: 'string', enum: PAGES, description: 'Page to show. Defaults to morsels.' } },

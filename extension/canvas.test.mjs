@@ -64,6 +64,8 @@ test('only the explicit Clone button activates cloning, immediately left of Remo
 	assert.equal(rail.children[1], parts.clone);
 	assert.equal(rail.children[2], parts.remove);
 	assert.equal(parts.title.tag, 'div');
+	assert.match(parts.clone.className, /\bicon\b/);
+	assert.match(parts.clone.innerHTML, /^<svg [^>]*aria-hidden="true"/);
 	assert.equal(parts.clone.attributes['aria-label'], 'Clone "A long Morsel title" into this chat');
 	for (const target of [parts.node, parts.title, parts.picture]) {
 		await target.fire('click');
