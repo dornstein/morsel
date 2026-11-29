@@ -15,9 +15,13 @@
 		--mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
 	}
 	body { margin: 0; font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; background: Canvas; color: CanvasText; }
-	nav { display: flex; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
+	nav { display: flex; align-items: flex-end; gap: 4px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
 	nav a { padding: 6px 10px; color: var(--muted); text-decoration: none; border-bottom: 2px solid transparent; }
 	nav a.active { color: CanvasText; border-bottom-color: currentColor; }
+	/* Long paths lose their start, not their end, so the folder's name stays visible. */
+	.workspace { flex: 0 1 auto; box-sizing: border-box; min-width: 0; max-width: 200px; margin: 0 0 6px auto; padding: 0 7px; border: 1px solid var(--line-strong); border-radius: 9px; color: var(--muted); font-size: 11px; line-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
+	.workspace[hidden] { display: none; }
+	.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 	main { padding: 12px; }
 	section[hidden] { display: none; }
 	p { margin: 0 0 8px; }
@@ -38,17 +42,10 @@
 	#approvals .storage-note { margin: 12px 0 0; }
 	.cards { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); align-items: start; gap: 12px; }
 	.card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; }
-	.card:has(.open:hover:not(:disabled)) { border-color: var(--line-strong); background: color-mix(in srgb, CanvasText 4%, Canvas); }
-	.card:has(.open:focus-visible) { outline: 2px solid var(--info); outline-offset: 2px; }
 	.rail { display: flex; align-items: flex-start; gap: 2px; padding: 4px 4px 5px 8px; border-bottom: 1px solid var(--line); }
 	.rail-text { flex: 1; min-width: 0; }
-	/* The title is the card's button: it stretches over the whole card, so choosing anywhere on
-	   the card clones the Morsel. The rail's other buttons sit above it. */
-	.open { display: block; width: 100%; padding: 0; border: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-weight: 600; }
-	.open::after { content: ''; position: absolute; inset: 0; }
-	.open:hover:not(:disabled) { background: none; }
-	.open:focus-visible { outline: none; }
-	.open:disabled { opacity: 1; }
+	.card-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+	.clone { flex: none; padding: 0 4px; }
 	.card-meta, .card-status { color: var(--muted); font-size: 11px; line-height: 1.4; }
 	.card-meta[hidden], .card-status[hidden], .confirm[hidden] { display: none; }
 	.card-status:empty { display: none; }
@@ -56,7 +53,6 @@
 	.confirm { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; font-size: 11px; line-height: 1.4; }
 	.confirm button { padding: 0 4px; font-size: 11px; line-height: 13px; }
 	.confirm .yes { border-color: var(--bad); color: var(--bad); }
-	.card.confirming .open::after { display: none; }
 	.card-status.error { color: var(--bad); }
 	.badge { margin-left: 4px; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 10px; }
 	.badge[hidden] { display: none; }
@@ -64,8 +60,9 @@
 	.star[aria-pressed="true"] { color: light-dark(#9a6700, #d29922); }
 	/* The picture sets the box's height, so there's no empty space under it; a tall one shows its top. */
 	.thumb { background: color-mix(in srgb, CanvasText 5%, Canvas); }
+	.thumb[hidden] { display: none; }
+	.card:has(> .thumb[hidden]) .rail { border-bottom: 0; }
 	.thumb img { display: block; width: 100%; height: auto; max-height: 320px; object-fit: cover; object-position: top; }
-	.thumb .empty { display: block; padding: 20px 8px; text-align: center; font-size: 12px; }
 	#morsels h2 { font-size: 13px; margin: 16px 0 8px; }
 	#help h2 { font-size: 15px; margin: 18px 0 6px; }
 	#help h2:first-child { margin-top: 0; }
@@ -77,10 +74,10 @@
 	<a href="#morsels" data-page="morsels">Morsels</a>
 	<a href="#approvals" data-page="approvals">Approvals</a>
 	<a href="#help" data-page="help">Help</a>
+	<span class="workspace" id="workspace" hidden></span>
 </nav>
 <main>
 	<section id="morsels">
-		<p>Morsels from every chat on this computer. Choose one to clone it into this chat: a copy you can change without affecting the original.</p>
 		<p class="error" id="morsels-error" hidden></p>
 		<p class="empty" id="morsels-empty" hidden>No Morsels yet. Ask for one in the chat, for example "Show a countdown timer counting down from 100."</p>
 		<div id="kept-group" hidden>
@@ -93,14 +90,14 @@
 		</div>
 	</section>
 	<section id="approvals" hidden>
-		<p>Approvals for any Morsel. Requests they cover go ahead without asking. Each Morsel lists its own approvals below it, where you can revoke them.</p>
+		<p>Approvals for any Morsel that can apply in this workspace: those for its chats, for the whole workspace, and for everywhere. Requests they cover go ahead without asking. Each Morsel lists its own approvals below it, where you can revoke them.</p>
 		<p class="error" id="grants-error" hidden></p>
 		<p class="empty" id="grants-empty">No approvals for any Morsel. To add one, choose <strong>Allow Always</strong> for any Morsel when a Morsel asks to send a request.</p>
 		<table id="grants-table" hidden>
 			<thead><tr><th>Allows</th><th>In</th><th>Since</th><th></th></tr></thead>
 			<tbody></tbody>
 		</table>
-		<p class="storage-note">They're shared by all chats on this computer and stored in <code id="grants-file"></code>.</p>
+		<p class="storage-note">Approvals for every workspace on this computer are stored in <code id="grants-file"></code>.</p>
 	</section>
 	<section id="help" hidden>
 		<h2>Create and use</h2>
@@ -108,15 +105,18 @@
 		<p>Ask for changes in the same chat, such as "Add a pause button." Copilot updates the app in place, restarting its state but keeping its approvals. Other chats must clone it.</p>
 
 		<h2>Keep and clone</h2>
-		<p>On <strong>Morsels</strong>, choose a card to clone its latest app and applicable approvals into this chat. Changes to the copy don't affect the original.</p>
+		<p>On <strong>Morsels</strong>, choose <strong>Clone</strong> on a card to clone its latest app and applicable approvals into this chat. Changes to the copy don't affect the original.</p>
 		<p>Choose the star to keep it, or <strong>✕</strong> then <strong>Remove from list</strong> to remove the entry without deleting the stored app.</p>
+
+		<h2>Workspaces</h2>
+		<p>Each workspace has its own Morsels list. A workspace is one copy of a repository on your computer: the folder you cloned it into, including the worktrees Copilot makes from it. Cloning the same repository again somewhere else makes a separate workspace. A folder that isn't in a repository is a workspace of its own, and chats without a folder share one list.</p>
 
 		<h2>Approve web requests</h2>
 		<p>A prompt above the app offers <strong>Allow once</strong>, <strong>Deny</strong>, or <strong>Allow Always</strong> (HTTPS). Before remembering permission, read the tooltip; the arrow chooses:</p>
 		<ul>
 			<li><strong>Requests:</strong> exact method and URL, origin, or site and subdomains.</li>
 			<li><strong>Morsels:</strong> this one or any.</li>
-			<li><strong>Chats:</strong> this one or all.</li>
+			<li><strong>Where:</strong> this chat, every chat in this workspace, or everywhere.</li>
 		</ul>
 		<p>Selector changes grant nothing until you click <strong>Allow Always</strong>. Unencrypted HTTP requires approval every time. Unsupported schemes, embedded credentials, and local/private or special-use destinations are blocked, except for the NAT64 gap below.</p>
 		<p>Move over or tab into the app to reveal <strong>Approvals</strong>. Revoke its own permissions there; revoke permissions for <strong>any Morsel</strong> on this canvas's <strong>Approvals</strong> page. Revocation affects future requests.</p>
@@ -125,12 +125,12 @@
 		<ul>
 			<li><strong>Nothing appears:</strong> enable <code>chat.mcp.apps.enabled</code>, reload extensions or start a new chat, then ask Copilot to show the app.</li>
 			<li><strong>A request fails:</strong> open the app's <strong>Trace</strong> or ask Copilot to inspect its activity. Unanswered approvals time out after two minutes.</li>
-			<li><strong>Already shown:</strong> ask to update it. Apps made before storage support must be recreated.</li>
+			<li><strong>Already shown:</strong> ask to update it.</li>
 		</ul>
 
 		<h2>Limits and risks</h2>
 		<p>Apps run only while their chat is open. Reopening, updating, or returning to older offscreen apps can reset their state. They can't access files or browser storage. Web requests don't include browser sign-ins.</p>
-		<p>Titles and pictures are shared across all chats and workspaces on this computer; Copilot can list and clone them. Trace omits request/response bodies and clears on extension restart.</p>
+		<p>The Morsels list and Copilot's list of Morsels show only this workspace's, but every Morsel is stored for your account on this computer, so a chat in any workspace can clone one by its ID. Trace omits request/response bodies and clears on extension restart.</p>
 		<p>Only run apps from prompts and content you trust:</p>
 		<ul>
 			<li><strong>WebRTC</strong> can send data without approval; the host doesn't block it.</li>
@@ -216,8 +216,8 @@
 		}
 	}
 
-	// One card per family, kept across refreshes and updated in place, so focus stays put. Errors
-	// from the card's own actions stay until the next one.
+	// One card per listed Morsel, kept across refreshes and updated in place, so focus stays put.
+	// Errors from the card's own actions stay until the next one.
 	const cardNodes = new Map();
 
 	function when(iso) {
@@ -229,9 +229,10 @@
 		return date.toLocaleString([], options);
 	}
 
-	function makeCard(family) {
+	function makeCard(id) {
 		const node = element('li', 'card');
-		const open = element('button', 'open');
+		const title = element('div', 'card-title');
+		const clone = element('button', 'clone', 'Clone');
 		const meta = element('div', 'card-meta');
 		const used = element('span');
 		const badge = element('span', 'badge', 'In this chat');
@@ -243,15 +244,15 @@
 		const no = element('button', 'no', 'Cancel');
 		confirm.append(yes, no);
 		const text = element('div', 'rail-text');
-		text.append(open, meta, status, confirm);
+		text.append(title, meta, status, confirm);
 		const remove = element('button', 'icon remove', '✕');
 		remove.title = 'Remove from the list (the Morsel isn\'t deleted)';
 		const star = element('button', 'icon star');
 		const rail = element('div', 'rail');
-		rail.append(text, remove, star);
+		rail.append(text, clone, remove, star);
 		const picture = element('div', 'thumb');
 		node.append(rail, picture);
-		const parts = { node, open, picture, used, meta, badge, star, remove, status, confirm, yes, error: '', busy: false, confirming: false, card: undefined, shown: '' };
+		const parts = { node, title, clone, picture, used, meta, badge, star, remove, status, confirm, yes, error: '', busy: false, confirming: false, card: undefined, shown: '' };
 
 		async function act(action, button) {
 			parts.busy = true;
@@ -259,7 +260,7 @@
 			button.disabled = true;
 			update(parts);
 			try {
-				await post(`list/${encodeURIComponent(family)}/${action}`);
+				await post(`list/${encodeURIComponent(id)}/${action}`);
 			} catch (failure) {
 				parts.error = failure.message;
 			} finally {
@@ -270,7 +271,7 @@
 				update(parts);
 			}
 		}
-		open.addEventListener('click', () => act('clone', open));
+		clone.addEventListener('click', () => act('clone', clone));
 		star.addEventListener('click', () => act(parts.card.kept ? 'unkeep' : 'keep', star));
 		function ask(on, focus) {
 			parts.confirming = on;
@@ -310,18 +311,19 @@
 			next.src = card.thumbnail;
 			next.alt = `Picture of ${card.title}`;
 			parts.picture.replaceChildren(next);
-		} else if (!card.thumbnail && !parts.picture.querySelector('.empty')) {
-			parts.picture.replaceChildren(element('span', 'empty', 'No picture yet'));
+		} else if (!card.thumbnail) {
+			parts.picture.replaceChildren();
 		}
+		parts.picture.hidden = !card.thumbnail;
 		const cloning = card.clone?.status === 'cloning';
-		parts.open.textContent = card.title;
-		parts.open.disabled = parts.busy || cloning || parts.confirming;
-		parts.open.title = parts.confirming ? '' : cloning ? 'Cloning it into this chat…' : `Clone "${card.title}" into this chat`;
-		parts.node.classList.toggle('confirming', parts.confirming);
+		parts.title.textContent = card.title;
+		parts.title.title = card.title;
+		parts.clone.disabled = parts.busy || cloning || parts.confirming;
+		parts.clone.title = parts.confirming ? '' : cloning ? 'Cloning it into this chat…' : `Clone "${card.title}" into this chat`;
 		parts.confirm.hidden = !parts.confirming;
 		parts.yes.setAttribute('aria-label', `Remove "${card.title}" from the list`);
 		parts.remove.setAttribute('aria-expanded', String(parts.confirming));
-		parts.open.setAttribute('aria-label', `Clone "${card.title}" into this chat`);
+		parts.clone.setAttribute('aria-label', `Clone "${card.title}" into this chat`);
 		parts.used.textContent = card.used ? when(card.used) : '';
 		parts.badge.hidden = !card.inChat;
 		parts.remove.setAttribute('aria-label', `Remove "${card.title}" from the list`);
@@ -346,10 +348,10 @@
 
 	function place(list, cards) {
 		const nodes = cards.map(card => {
-			let parts = cardNodes.get(card.family);
+			let parts = cardNodes.get(card.id);
 			if (!parts) {
-				parts = makeCard(card.family);
-				cardNodes.set(card.family, parts);
+				parts = makeCard(card.id);
+				cardNodes.set(card.id, parts);
 			}
 			parts.card = card;
 			update(parts);
@@ -377,11 +379,31 @@
 		document.getElementById('recent-group').hidden = recent.length === 0;
 		place(document.getElementById('kept-cards'), kept);
 		place(document.getElementById('recent-cards'), recent);
-		for (const family of cardNodes.keys()) {
-			if (!morsels.some(card => card.family === family)) {
-				cardNodes.delete(family);
+		for (const id of cardNodes.keys()) {
+			if (!morsels.some(card => card.id === id)) {
+				cardNodes.delete(id);
 			}
 		}
+	}
+
+	let shownWorkspace = '';
+	function renderWorkspace({ workspace }) {
+		const key = JSON.stringify(workspace ?? null);
+		if (!workspace || key === shownWorkspace) {
+			return;
+		}
+		shownWorkspace = key;
+		const badge = document.getElementById('workspace');
+		if (workspace.none) {
+			badge.title = 'No workspace: chats without a folder share one Morsels list';
+			badge.replaceChildren('No workspace');
+		} else {
+			badge.title = `Workspace: ${workspace.label}`;
+			const path = element('bdi', undefined, workspace.label);
+			path.dir = 'ltr';
+			badge.replaceChildren(element('span', 'visually-hidden', 'Workspace: '), path);
+		}
+		badge.hidden = false;
 	}
 
 	async function refresh() {
@@ -389,6 +411,7 @@
 			const response = await fetch('state.json', { cache: 'no-store' });
 			if (response.ok) {
 				const state = await response.json();
+				renderWorkspace(state);
 				renderMorsels(state);
 				renderGrants(state);
 			}

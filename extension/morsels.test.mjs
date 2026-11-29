@@ -40,7 +40,7 @@ test('IDs that differ only in case are separate Morsels, and bad IDs are refused
 });
 
 test("a Morsel's approvals apply to its later versions, and only a stored Morsel can have them", async () => {
-	const approval = await store.addApproval(ID, { kind: 'web', key: 'origin:https://example.com', label: 'example', chat: '*' });
+	const approval = await store.addApproval(ID, { kind: 'web', key: 'origin:https://example.com', label: 'example' });
 	await store.update(ID, { title: 'Again' });
 	assert.deepEqual((await store.approvals(ID)).map(each => each.id), [approval.id]);
 	await assert.rejects(store.addApproval('zzzzzzzzzzzzzzzzzzzzzz', approval), /isn't stored/);
@@ -51,7 +51,7 @@ test("a Morsel's approvals apply to its later versions, and only a stored Morsel
 test('changes to one Morsel from two chats at once are all kept', async () => {
 	const otherChat = new MorselStore(folder);
 	const added = await Promise.all(Array.from({ length: 10 }, (_, index) =>
-		(index % 2 ? store : otherChat).addApproval(ID, { kind: 'web', key: `key-${index}`, label: String(index), chat: '*' })));
+		(index % 2 ? store : otherChat).addApproval(ID, { kind: 'web', key: `key-${index}`, label: String(index) })));
 	assert.deepEqual(new Set((await store.approvals(ID)).map(each => each.id)), new Set(added.map(each => each.id)));
 });
 
@@ -69,13 +69,11 @@ test("a Morsel's picture is kept only if it's a PNG of its latest version", asyn
 
 test("a chat's Morsels are those its show tools showed, newest first, without failed or unfinished shows or other servers' tools", () => {
 	const OTHER = 'zyxwvutsrqponmlkjihgfe';
-	const LEGACY = 'legacyMorselFromHtml00';
 	const start = (toolCallId, mcpToolName, timestamp, args = {}, server = 'morsel') =>
 		({ type: 'tool.execution_start', timestamp, data: { toolCallId, mcpToolName, mcpServerName: server, arguments: args } });
 	const complete = (toolCallId, success = true) => ({ type: 'tool.execution_complete', data: { toolCallId, success } });
 	const events = [
 		start('1', `show_morsel_${ID}`, '2026-01-01T00:00:01Z'), complete('1'),
-		start('2', 'show_morsel', '2026-01-01T00:00:02Z', { title: 'Old', html: '<p>old</p>' }), complete('2'),
 		start('3', `show_morsel_${OTHER}`, '2026-01-01T00:00:03Z'), complete('3'),
 		start('4', `show_morsel_${ID}`, '2026-01-01T00:00:04Z'), complete('4'),
 		start('5', `show_morsel_${OTHER}`, '2026-01-01T00:00:05Z'), complete('5', false),
@@ -83,46 +81,45 @@ test("a chat's Morsels are those its show tools showed, newest first, without fa
 		start('7', 'update_morsel', '2026-01-01T00:00:07Z', { morsel: OTHER }), complete('7'),
 		start('8', `show_morsel_${'r'.repeat(22)}`, '2026-01-01T00:00:08Z'),
 	];
-	const idOf = html => html === '<p>old</p>' ? LEGACY : undefined;
-	assert.deepEqual(shownInChat(events, { server: 'morsel', idOf }), [
+	assert.deepEqual(shownInChat(events, { server: 'morsel' }), [
 		{ id: ID, shown: '2026-01-01T00:00:04Z' },
 		{ id: OTHER, shown: '2026-01-01T00:00:03Z' },
-		{ id: LEGACY, shown: '2026-01-01T00:00:02Z' },
 	]);
 });
 
-test('only the chat that owns a Morsel can change it, and one without an owner becomes the first chat\'s', async () => {
+test('only the chat that owns a Morsel can change it', async () => {
 	const id = newMorselId();
-	await store.create(id, { title: 'Shared', html: '<p>x</p>' });
-	assert.equal((await store.update(id, { title: 'Mine', chat: 'chat-a' })).owner, 'chat-a');
-	await assert.rejects(store.update(id, { title: 'Theirs', chat: 'chat-b' }), /^Error: Not changed: the "Mine" Morsel belongs to another chat\.\n.*clone set to/);
-	await assert.rejects(store.claim(id, 'chat-b'), /Not shown: .* belongs to another chat/);
-	assert.equal((await store.claim(id, 'chat-a')).owner, 'chat-a');
-	assert.equal((await store.get(id)).title, 'Mine');
+	await store.create(id, { title: 'Mine', html: '<p>x</p>', owner: 'chat-a', workspace: 'ws-1' });
+	assert.equal((await store.update(id, { title: 'Still mine', chat: 'chat-a' })).owner, 'chat-a');
+	await assert.rejects(store.update(id, { title: 'Theirs', chat: 'chat-b' }), /^Error: Not changed: the "Still mine" Morsel belongs to another chat\.\n.*clone set to/);
+	assert.equal((await store.get(id)).title, 'Still mine');
 });
 
-test('a clone is a new Morsel in the cloning chat, with the HTML, picture and approvals that apply there', async () => {
+test("a clone is a new Morsel in the cloning chat's workspace, with the HTML, picture and approvals that apply there", async () => {
 	const source = newMorselId();
-	await store.create(source, { title: 'Clock', html: '<p>tick</p>', owner: 'chat-a' });
-	const everywhere = await store.addApproval(source, { kind: 'web', key: 'everywhere', label: 'all', chat: '*' });
-	await store.addApproval(source, { kind: 'web', key: 'a-only', label: 'a', chat: 'chat-a' });
-	const forB = await store.addApproval(source, { kind: 'web', key: 'b-only', label: 'b', chat: 'chat-b' });
+	await store.create(source, { title: 'Clock', html: '<p>tick</p>', owner: 'chat-a', workspace: 'ws-1' });
+	const everywhere = await store.addApproval(source, { kind: 'web', key: 'everywhere', label: 'all' });
+	const workspace = await store.addApproval(source, { kind: 'web', key: 'ws-1', label: 'ws-1', workspace: 'ws-1' });
+	await store.addApproval(source, { kind: 'web', key: 'ws-2', label: 'ws-2', workspace: 'ws-2' });
+	await store.addApproval(source, { kind: 'web', key: 'a-only', label: 'a', workspace: 'ws-1', chat: 'chat-a' });
+	const forB = await store.addApproval(source, { kind: 'web', key: 'b-only', label: 'b', workspace: 'ws-1', chat: 'chat-b' });
 	const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('clock')]);
 	await store.saveThumbnail(source, 1, png);
 
 	const copy = newMorselId();
-	const cloned = await store.clone(source, copy, { chat: 'chat-b', title: 'Clock (clone)' });
+	const cloned = await store.clone(source, copy, { chat: 'chat-b', workspace: 'ws-1', title: 'Clock (clone)' });
 	assert.deepEqual({ ...await store.info(copy), updated: undefined },
-		{ id: copy, title: 'Clock (clone)', version: 1, updated: undefined, owner: 'chat-b', family: source, clonedFrom: source });
+		{ id: copy, title: 'Clock (clone)', version: 1, updated: undefined, owner: 'chat-b', workspace: 'ws-1', clonedFrom: source });
 	assert.equal(cloned.html, '<p>tick</p>');
-	assert.deepEqual(cloned.approvals.map(each => each.key), [everywhere.key, forB.key]);
-	assert.ok(cloned.approvals.every(each => each.id !== everywhere.id && each.id !== forB.id));
+	assert.deepEqual(cloned.approvals.map(each => each.key), [everywhere.key, workspace.key, forB.key]);
+	assert.ok(cloned.approvals.every(each => ![everywhere.id, workspace.id, forB.id].includes(each.id)));
 	assert.deepEqual(await readFile((await store.thumbnail(copy)).file), png);
 
 	await store.update(copy, { html: '<p>tock</p>', chat: 'chat-b' });
 	assert.equal((await store.get(source)).html, '<p>tick</p>');
 	const again = newMorselId();
-	await store.clone(copy, again, { chat: 'chat-c' });
-	assert.deepEqual([(await store.info(again)).family, (await store.info(again)).title], [source, 'Clock (clone)']);
+	const elsewhere = await store.clone(copy, again, { chat: 'chat-c', workspace: 'ws-2' });
+	assert.deepEqual([elsewhere.clonedFrom, elsewhere.workspace, elsewhere.title], [copy, 'ws-2', 'Clock (clone)']);
+	assert.deepEqual(elsewhere.approvals.map(each => each.key), [everywhere.key]);
 	await assert.rejects(store.create(again, { title: 'Taken', html: '' }), /already a Morsel/);
 });

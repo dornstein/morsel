@@ -5,13 +5,14 @@
 // PNG file next to it holds a picture of its latest version for the Morsel canvas.
 //
 // A Morsel belongs to the chat that created it (its owner), and only that chat can show or
-// change it. Other chats clone it: a clone is a new Morsel with its own ID, in the same family
-// as the Morsel it was cloned from. Morsels stored before owners were recorded have none until
-// a chat next shows or changes them.
+// change it. It also records the owner's workspace (workspaces.mjs), whose Morsels list it
+// appears in. Other chats clone it: a clone is a new Morsel with its own ID, which records the
+// Morsel it was copied from.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { replace, withLock } from './files.mjs';
+import { appliesIn } from './grants.mjs';
 
 const ID = /^[\w-]{22}$/;
 export const isMorselId = id => typeof id === 'string' && ID.test(id);
@@ -49,8 +50,9 @@ export class MorselStore {
 		}
 	}
 
-	// Stores a new Morsel's first version, owned by the chat `owner`. An ID that's taken is refused.
-	create(id, { title, html, owner, family, clonedFrom, approvals }) {
+	// Stores a new Morsel's first version, owned by the chat `owner` in the workspace
+	// `workspace`. An ID that's taken is refused.
+	create(id, { title, html, owner, workspace, clonedFrom, approvals }) {
 		return this.#change(id, current => {
 			if (current) {
 				throw new Error(`There's already a Morsel with ID ${id}.`);
@@ -61,7 +63,7 @@ export class MorselStore {
 				title,
 				html,
 				owner,
-				...family && family !== id && { family },
+				workspace,
 				...clonedFrom && { clonedFrom },
 				...approvals?.length && { approvals },
 				updated: new Date().toISOString(),
@@ -69,22 +71,22 @@ export class MorselStore {
 		});
 	}
 
-	// Stores a new Morsel, `id`, owned by the chat `chat`, with the latest version of the
-	// Morsel `from` and the approvals of its that can apply in that chat. A clone starts with
-	// the original's picture until it takes its own.
-	async clone(from, id, { chat, title }) {
+	// Stores a new Morsel, `id`, owned by the chat `chat` in the workspace `workspace`, with the
+	// latest version of the Morsel `from` and the approvals of its that apply there. A clone
+	// starts with the original's picture until it takes its own.
+	async clone(from, id, { chat, workspace, title }) {
 		const source = await this.get(from);
 		if (!source) {
 			throw new Error(`There's no stored Morsel with ID ${from}.`);
 		}
 		const approvals = (source.approvals ?? [])
-			.filter(approval => approval.chat === '*' || approval.chat === chat)
+			.filter(approval => appliesIn(approval, { chat, workspace }))
 			.map(approval => ({ ...approval, id: randomUUID() }));
 		const created = await this.create(id, {
 			title: title ?? source.title,
 			html: source.html,
 			owner: chat,
-			family: familyOf(source),
+			workspace,
 			clonedFrom: source.id,
 			approvals,
 		});
@@ -94,13 +96,13 @@ export class MorselStore {
 
 	// Stores a new version made from the whole new HTML, or from edits applied in order to the
 	// current HTML. Each edit's `find` must appear exactly once. With `chat`, only the chat that
-	// owns the Morsel can change it, and a Morsel without an owner becomes that chat's.
+	// owns the Morsel can change it.
 	update(id, { title, html, edits, chat }) {
 		return this.#change(id, current => {
 			if (!current) {
-				throw new Error(`There's no stored Morsel with ID ${id}. Morsels shown before they could be updated can't be changed; show a new one instead.`);
+				throw new Error(`There's no stored Morsel with ID ${id}.`);
 			}
-			if (chat !== undefined && current.owner !== undefined && current.owner !== chat) {
+			if (chat !== undefined && current.owner !== chat) {
 				throw otherChat(current, 'changed');
 			}
 			if (html !== undefined && edits !== undefined) {
@@ -114,27 +116,13 @@ export class MorselStore {
 				version: current.version + 1,
 				title: title ?? current.title,
 				html: edits ? applyEdits(current.html, edits) : html ?? current.html,
-				owner: current.owner ?? chat,
 				updated: new Date().toISOString(),
 			};
 		});
 	}
 
-	// Makes a Morsel without an owner the chat's. Refuses a Morsel another chat owns.
-	claim(id, chat) {
-		return this.#change(id, current => {
-			if (!current) {
-				throw new Error(`There's no stored Morsel with ID ${id}.`);
-			}
-			if (current.owner !== undefined && current.owner !== chat) {
-				throw otherChat(current, 'shown');
-			}
-			return current.owner === chat ? current : { ...current, owner: chat };
-		});
-	}
-
-	// A Morsel's title, version, owner and family, without its HTML. It's kept in memory until
-	// the Morsel's file changes, for pages that ask again and again.
+	// A Morsel's title, version, owner and workspace, without its HTML. It's kept in
+	// memory until the Morsel's file changes, for pages that ask again and again.
 	async info(id) {
 		const file = this.#file(id);
 		const modified = await stat(file).then(info => `${info.mtimeMs}:${info.size}`, error => {
@@ -155,25 +143,6 @@ export class MorselStore {
 		const info = stored && summary(stored);
 		this.#infos.set(id, { modified, info });
 		return info;
-	}
-
-	// The `count` stored Morsels changed most recently, newest first, without their HTML.
-	async recent(count) {
-		let names;
-		try {
-			names = await readdir(this.folder);
-		} catch (error) {
-			if (error.code === 'ENOENT') {
-				return [];
-			}
-			throw error;
-		}
-		const ids = names
-			.filter(name => /^[0-9a-f]+\.json$/.test(name))
-			.map(name => Buffer.from(name.slice(0, -'.json'.length), 'hex').toString())
-			.filter(isMorselId);
-		const infos = await Promise.all(ids.map(id => this.info(id).catch(() => undefined)));
-		return infos.filter(Boolean).sort((a, b) => String(b.updated).localeCompare(String(a.updated))).slice(0, count);
 	}
 
 	async approvals(id) {
@@ -322,11 +291,8 @@ export class MorselStore {
 	}
 }
 
-// A Morsel's family is the Morsel that it, or the Morsel it was cloned from, started as.
-export const familyOf = stored => stored.family ?? stored.id;
-
-function summary({ id, title, version, updated, owner, clonedFrom, ...stored }) {
-	return { id, title, version, updated, owner, family: familyOf({ id, ...stored }), clonedFrom };
+function summary({ id, title, version, updated, owner, workspace, clonedFrom }) {
+	return { id, title, version, updated, owner, workspace, clonedFrom };
 }
 
 // The first line is for the user too: a Morsel's page shows it when its show tool refuses.
@@ -335,9 +301,8 @@ export function otherChat({ id, title }, doing) {
 }
 
 // The Morsels a chat's events show, each with when it was last shown, newest first. Each Morsel
-// has a show tool named after its ID. The earlier show_morsel tool took the Morsel's ID, or its
-// HTML, whose ID `idOf` works out. Only shows that finished without an error count.
-export function shownInChat(events, { server, idOf }) {
+// has a show tool named after its ID. Only shows that finished without an error count.
+export function shownInChat(events, { server }) {
 	const succeeded = new Set(events
 		.filter(event => event.type === 'tool.execution_complete' && event.data?.success === true)
 		.map(event => event.data.toolCallId));
@@ -347,12 +312,7 @@ export function shownInChat(events, { server, idOf }) {
 			continue;
 		}
 		const name = String(data.mcpToolName ?? '');
-		const args = data.arguments ?? {};
-		const id = name.startsWith(SHOW_PREFIX) ? name.slice(SHOW_PREFIX.length)
-			: name !== 'show_morsel' ? undefined
-			: typeof args.morsel === 'string' ? args.morsel
-			: typeof args.html === 'string' ? idOf(args.html)
-			: undefined;
+		const id = name.startsWith(SHOW_PREFIX) ? name.slice(SHOW_PREFIX.length) : undefined;
 		const time = String(timestamp ?? '');
 		if (ID.test(id ?? '') && !(shown.get(id) >= time)) {
 			shown.set(id, time);

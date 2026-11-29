@@ -21,7 +21,7 @@ Run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/mo
 
 - Runtime and tools: [extension.mjs](extension/extension.mjs), [server.js](src/server.js).
 - UI: [shell.html](src/shell.html) for mini-apps; [canvas.html](extension/canvas.html) for the shared collection and Help.
-- State: [morsels.mjs](extension/morsels.mjs), [history.mjs](extension/history.mjs), [files.mjs](extension/files.mjs).
+- State: [morsels.mjs](extension/morsels.mjs), [history.mjs](extension/history.mjs), [workspaces.mjs](extension/workspaces.mjs), [files.mjs](extension/files.mjs).
 - Requests: [requests.mjs](extension/requests.mjs), [grants.mjs](extension/grants.mjs), [web.mjs](extension/web.mjs).
 
 ## Validate changes
@@ -44,6 +44,7 @@ For UI changes, check affected layouts, themes, keyboard access, errors, and pin
 ## Design rules
 
 - Keep the extension generic; app-specific code and libraries belong in each app's self-contained HTML.
+- Keep the user's model of Morsel small. Don't add user-visible concepts, terms, groupings, or behaviors (in UI, docs, Help, or tool descriptions) unless the project owner explicitly asks for them. Propose them first.
 - Use `morsel.fetch` for web access; never bypass approvals.
 - Preserve ownership, in-place updates, approvals, and isolation. See [How it works](docs/how-it-works.md).
 - Follow host themes and accessibility. Keep app content primary.

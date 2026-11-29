@@ -404,12 +404,11 @@
 <script>
 (() => {
 	// Speaks the MCP Apps postMessage protocol with the chat host, then shows the Morsel's latest
-	// stored version. A Morsel's own page has the Morsel's ID and title built in. The shared page
-	// used by the earlier show_morsel tool learns them from the tool call, or else shows the HTML
-	// it passed. Each version runs in its own sandboxed frame inside this page, so a newer version
-	// replaces it whole. The frame has an origin of its own, so the Morsel's code can't reach this
-	// page: it asks for what it needs with messages, and the prompts for its requests that need
-	// the user's answer show on this page, above the frame.
+	// stored version. Each Morsel has its own page, with its ID and title built in. Each version
+	// runs in its own sandboxed frame inside this page, so a newer version replaces it whole. The
+	// frame has an origin of its own, so the Morsel's code can't reach this page: it asks for
+	// what it needs with messages, and the prompts for its requests that need the user's answer
+	// show on this page, above the frame.
 	const PROTOCOL_VERSION = '2026-01-26';
 	// { id, title } on a Morsel's own page; the server fills this in.
 	const PAGE_MORSEL = /* morsel */ null;
@@ -460,23 +459,18 @@
 		inputSchema: { type: 'object', properties: {} },
 	};
 
-	// Who this Morsel is, sent with each request so its activity can show it. On the shared
-	// page, the ID comes with the show_morsel arguments or result, which can arrive after the
-	// Morsel has started.
-	let morselTitle;
-	let setMorselId;
-	let knownMorselId;
-	const morselId = new Promise(resolve => setMorselId = resolve);
-	morselId.then(id => knownMorselId = typeof id === 'string' ? id : undefined);
-	if (PAGE_MORSEL) {
-		setMorselId(PAGE_MORSEL.id);
-		morselTitle = PAGE_MORSEL.title;
-		document.title = PAGE_MORSEL.title;
+	// Who this Morsel is, sent with each request so its activity can show it.
+	const MORSEL_ID = PAGE_MORSEL?.id;
+	let morselTitle = PAGE_MORSEL?.title;
+	if (morselTitle) {
+		document.title = morselTitle;
 	}
-	const ID_WAIT_MS = 5_000;
 	const VERSION_TOOL = 'morsel_version';
 	const WATCH_TOOL = 'morsel_watch';
 	const ANSWER_TOOL = 'morsel_answer';
+	// Where Allow Always can remember a permission: the chat, every chat in its workspace (one
+	// clone of a repository with its worktrees), or everywhere.
+	const WHERE = [['chat', 'this chat'], ['workspace', 'this workspace'], ['everywhere', 'everywhere']];
 	const REVOKE_TOOL = 'morsel_revoke';
 	const THUMBNAIL_TOOL = 'morsel_thumbnail';
 	const WATCH_RETRY_MS = 15_000;
@@ -517,7 +511,6 @@
 	// Sends a web request for the Morsel's frame. The Morsel server's fetch tool passes it to
 	// the Morsel extension, which sends it only if it's allowed.
 	async function frameFetch(target, frameCaller, message) {
-		const id = await Promise.race([morselId, delay(ID_WAIT_MS)]);
 		const headers = {};
 		if (message.headers && typeof message.headers === 'object') {
 			for (const [name, value] of Object.entries(message.headers)) {
@@ -534,7 +527,7 @@
 				headers,
 				...(typeof message.body === 'string' && { body: message.body }),
 				from: {
-					...(typeof id === 'string' && { morsel: id }),
+					...(MORSEL_ID && { morsel: MORSEL_ID }),
 					...(morselTitle && { title: morselTitle }),
 				},
 				caller: frameCaller,
@@ -577,7 +570,7 @@
 				return;
 			}
 			snapshotWait = undefined;
-			if (!knownMorselId) {
+			if (!MORSEL_ID) {
 				return;
 			}
 			snapshots++;
@@ -597,7 +590,7 @@
 			return;
 		}
 		try {
-			await callTool(THUMBNAIL_TOOL, { morsel: knownMorselId, version: frameVersion, image: image.slice(SNAPSHOT_PREFIX.length) }, "Couldn't save a picture of this Morsel.");
+			await callTool(THUMBNAIL_TOOL, { morsel: MORSEL_ID, version: frameVersion, image: image.slice(SNAPSHOT_PREFIX.length) }, "Couldn't save a picture of this Morsel.");
 		} catch (failure) {
 			log('warning', failure.message);
 		}
@@ -763,9 +756,9 @@
 			const known = Boolean(from?.morsel) && from?.stored !== false;
 			const morsel = select([['this', 'this Morsel', !known], ['any', 'any Morsel']], known ? 'this' : 'any');
 			morsel.setAttribute('aria-label', 'Which Morsels');
-			const chat = select([['this', 'this chat'], ['all', 'all chats']], 'this');
-			chat.setAttribute('aria-label', 'Which chats');
-			const always = button('Allow Always', 'always', () => ({ answer: 'remember', scope: scope.value, morsel: morsel.value, chat: chat.value }));
+			const where = select(WHERE, 'chat');
+			where.setAttribute('aria-label', 'Where');
+			const always = button('Allow Always', 'always', () => ({ answer: 'remember', scope: scope.value, morsel: morsel.value, where: where.value }));
 			const toggle = element('button', 'scope-toggle', '\u25be');
 			toggle.setAttribute('aria-label', 'Choose Allow Always scope');
 			toggle.setAttribute('aria-expanded', 'false');
@@ -776,13 +769,13 @@
 
 			const updateTitle = () => {
 				const label = scopes.find(each => each.key === scope.value).label;
-				const context = `${morsel.value === 'this' ? 'this Morsel' : 'any Morsel'} \u00b7 ${chat.value === 'this' ? 'this chat' : 'all chats'}`;
+				const context = `${morsel.value === 'this' ? 'this Morsel' : 'any Morsel'} \u00b7 ${WHERE.find(([value]) => value === where.value)[1]}`;
 				always.title = `Always allow: ${label} \u00b7 ${context}`;
 			};
 			const panel = element('div', 'scope-panel');
 			panel.id = `scope-${id}`;
 			panel.hidden = true;
-			for (const [label, control] of [['What to allow', scope], ['Which Morsels', morsel], ['Which chats', chat]]) {
+			for (const [label, control] of [['What to allow', scope], ['Which Morsels', morsel], ['Where', where]]) {
 				const field = element('label', 'scope-field');
 				field.append(element('span', undefined, label), control);
 				panel.append(field);
@@ -811,7 +804,7 @@
 					closeScope();
 				}
 			});
-			controls.push(toggle, scope, morsel, chat);
+			controls.push(toggle, scope, morsel, where);
 			updateTitle();
 			card.append(panel);
 		} else if (reason) {
@@ -985,7 +978,7 @@
 		const text = element('div', 'allows');
 		text.append(element('div', undefined, String(approval.label)), element('div', 'scope', `${approval.own ? 'This Morsel' : 'Any Morsel'} \u00b7 ${approval.where}`));
 		row.append(text);
-		if (approval.own && knownMorselId) {
+		if (approval.own && MORSEL_ID) {
 			const revoke = element('button', undefined, 'Revoke');
 			const error = element('div', 'problem');
 			error.setAttribute('role', 'alert');
@@ -994,7 +987,7 @@
 				revoke.disabled = true;
 				error.textContent = '';
 				try {
-					await callTool(REVOKE_TOOL, { morsel: knownMorselId, approval: approval.id }, "Couldn't revoke the approval.");
+					await callTool(REVOKE_TOOL, { morsel: MORSEL_ID, approval: approval.id }, "Couldn't revoke the approval.");
 					watchPage();
 				} catch (failure) {
 					error.textContent = failure.message;
@@ -1090,10 +1083,9 @@
 				const began = Date.now();
 				let latest;
 				try {
-					const id = await Promise.race([morselId, delay(ID_WAIT_MS)]);
 					latest = JSON.parse(await callTool(WATCH_TOOL, {
 						caller: asked,
-						...(typeof id === 'string' && { morsel: id }),
+						...(MORSEL_ID && { morsel: MORSEL_ID }),
 						...(wait && { version, wait: true }),
 					}, "Couldn't check for requests waiting for an answer."));
 				} catch (error) {
@@ -1240,33 +1232,25 @@ body { color: var(--color-text-primary); font-family: var(--font-sans); font-siz
 		return JSON.parse(await callTool(VERSION_TOOL, { morsel: id, version, wait }, "Couldn't get the Morsel's latest version."));
 	}
 
-	async function start(args) {
+	async function start() {
 		if (started) {
 			return;
 		}
 		started = true;
-		const given = PAGE_MORSEL?.id ?? (typeof args?.morsel === 'string' && args.morsel ? args.morsel : undefined);
-		if (given) {
-			setMorselId(given);
-		}
-		const id = await Promise.race([morselId, delay(ID_WAIT_MS)]);
 		let latest;
-		if (typeof id === 'string') {
+		if (MORSEL_ID) {
 			try {
-				latest = await latestVersion(id, 0, false);
+				latest = await latestVersion(MORSEL_ID, 0, false);
 			} catch (error) {
 				log('warning', `Couldn't load this Morsel's latest version: ${error.message}`);
 			}
 		}
 		if (typeof latest?.html === 'string') {
 			show(latest);
-			watch(id, latest.version);
-		} else if (!given && typeof args?.html === 'string') {
-			// Not stored, for example a Morsel shown before Morsels could be updated.
-			show(args);
+			watch(MORSEL_ID, latest.version);
 		} else {
 			document.getElementById('morsel-status')?.remove();
-			showError(given ? 'This Morsel\'s content isn\'t available any more.' : 'This Morsel has no HTML to show.');
+			showError(MORSEL_ID ? 'This Morsel\'s content isn\'t available any more.' : 'This Morsel has no HTML to show.');
 		}
 	}
 
@@ -1339,12 +1323,8 @@ body { color: var(--color-text-primary); font-family: var(--font-sans); font-siz
 		}
 
 		switch (message.method) {
-			case 'ui/notifications/tool-input':
-				start(message.params?.arguments);
-				break;
 			case 'ui/notifications/tool-result':
-				setMorselId(message.params?._meta?.['morsel/id']);
-				if (PAGE_MORSEL && message.params?.isError === true) {
+				if (message.params?.isError === true) {
 					refuse(message.params);
 				}
 				break;
@@ -1379,9 +1359,7 @@ body { color: var(--color-text-primary); font-family: var(--font-sans); font-siz
 			followTheme();
 			notify('ui/notifications/initialized', {});
 			reportSize();
-			if (PAGE_MORSEL) {
-				start();
-			}
+			start();
 		} catch (error) {
 			showError(`Couldn't connect to the chat host: ${error.message}`);
 		}

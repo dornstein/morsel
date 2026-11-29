@@ -20,11 +20,24 @@ A bootstrap script relays requests, link clicks, height, theme, activity, and pi
 | Update | `update_morsel` accepts replacement HTML or ordered `{ find, replace }` edits; each find must match exactly once. |
 | Clone | `create_morsel({ clone: ID })` creates an independent copy owned by the current chat, then the model shows it. |
 
-Only the owning chat can show, read, or update a Morsel. Any chat can list and clone shared Morsels. Clones receive the latest app, title, picture, and approvals applicable to their chat or all chats. A family links each clone to the original.
+Only the owning chat can show, read, or update a Morsel. Each Morsel records its owner's [workspace](#workspaces), and chats list the Morsels of their own workspace; any chat can clone a Morsel by ID. Clones receive the latest app, title, picture, and the approvals that apply in their chat and workspace.
 
 Updates preserve identity and approvals but replace the running frame, resetting app state. A shell watches for versions through `morsel_version`; updates arrive immediately in the same chat and within about 50 seconds elsewhere. Update the existing app rather than showing it again.
 
 Created and restored show tools last until server restart. Successful show calls in chat history determine whether an app is already shown; rewinding past one permits another show. Creation, show, and update tools are marked read-only; web access uses separate approvals.
+
+## Workspaces
+
+A workspace is one copy of a repository on the computer: the folder it was cloned into, together with the worktrees made from that clone. Another clone of the same repository is another workspace. [workspaces.mjs](../extension/workspaces.mjs) keys it by the clone's shared git folder (what `git rev-parse --git-common-dir` reports), read from the files so git needn't be installed, and ignores letter case and `\\?\` prefixes on Windows. A folder outside any repository is its own workspace. Plain chats, whose folders the host creates under `~/.copilot/chats`, share one group with no workspace.
+
+The extension reads the chat's folder with the experimental `session.rpc.workspaces.getWorkspace()`, falling back to its own working folder, and works the workspace out again on `session.context_changed`. The host's own "workspace" is one chat's folder record, not a group of chats.
+
+| State | Scope |
+| --- | --- |
+| Morsel (app, title, version, picture) | Owned by one chat; listed in that chat's workspace; stored for the user |
+| Morsels list and **Keep** | Workspace |
+| Remembered approvals | This chat, this workspace, or everywhere; for one Morsel or any |
+| Activity and waiting prompts | Chat, in memory only |
 
 ## Web request flow
 
@@ -46,7 +59,7 @@ The shell uses MCP Apps' `ui/open-link` for ordinary links, subject to host appr
 
 - **Block:** unsupported schemes, embedded credentials, and destinations on this computer, private networks, or special-use ranges. Remembered approval cannot override blocking; see the NAT64 exception below.
 - **Ask every time:** unencrypted HTTP.
-- **Ask or remember:** HTTPS, scoped by exact method and URL, origin, or site and subdomains; also by Morsel and chat.
+- **Ask or remember:** HTTPS, scoped by exact method and URL, origin, or site and subdomains; also by Morsel, and by chat, workspace, or everywhere.
 
 Site scope uses `tldts` and the Public Suffix List, not whole public suffixes such as `github.io`. See the [user controls](users.md#approve-web-requests).
 
@@ -58,30 +71,27 @@ Data lives under `~/.copilot/morsel`:
 
 | Location | Contents |
 | --- | --- |
-| `morsels/` | Latest app, owner, version, family, and Morsel-specific approvals; PNG thumbnails alongside them |
+| `morsels/` | Latest app, owner, workspace, version, and Morsel-specific approvals; PNG thumbnails alongside them |
 | `grants.json` | Approvals for any Morsel |
-| `history.json` | Kept and recent list, one representative per family |
-| `morsel-id.key` | Key for identifying legacy apps in chat history |
+| `history.json` | Each workspace's kept and recent Morsels |
 
 [File locks and atomic replacement](../extension/files.mjs) protect concurrent writes. Changes re-read the current file before replacing it. An unreadable approval file grants no permission.
 
-The [shared list](../extension/history.mjs) retains kept families and up to 16 recent others. Showing or updating a member makes it the family's representative. Removing a list entry does not delete stored apps or pictures.
+Each workspace's [list](../extension/history.mjs) retains kept Morsels and up to 16 recently shown or updated others. A clone is listed separately from its original. Removing a list entry does not delete the stored app or picture.
 
 Activity is memory-only: up to 50 entries per Morsel and 1,000 per chat, cleared on extension restart. It records decisions, destinations, timing, status, and errors, never request or response bodies. The shell and `morsel_activity` expose the same trace.
 
-## Canvas and compatibility
+## Canvas
 
-The [canvas](../extension/canvas.html) is optional and starts a local server when opened. It refreshes cards in place, preserving focus. Choosing a card queues a clone-and-show request to the current chat; only the ID enters the prompt.
+The [canvas](../extension/canvas.html) is optional and starts a local server when opened. It shows the current chat's workspace: its Morsels list, and the approvals for any Morsel that can apply there. It refreshes cards in place, preserving focus. Choosing a card's **Clone** button queues a clone-and-show request to the current chat; only the ID enters the prompt. The rest of the card does not activate cloning.
 
 The shell requests thumbnails from the app and accepts only requested PNGs for the latest version, at most 1 MB. The app draws a script-free copy at up to 480px wide, cropped to 4:3; video, WebGL, and scroll positions may differ.
-
-Legacy `show_morsel` pages remain readable through `ui://morsel/shell.html`. Their IDs are keyed hashes of HTML. Unstored legacy apps cannot be updated or restored by ID; startup migrates older stored Morsel-specific approvals into their app files.
 
 ## Known limitations
 
 - Host features are experimental. Rendering requires `chat.mcp.apps.enabled`; pinned tabs cannot be renamed.
 - Apps restart on reopen or update. The host keeps the latest response's apps plus the last three others running offscreen; older apps restart on return. The shell offers `morsel_status` to support host keep-alive behavior.
-- Stored apps and pictures are not deleted. Chat-specific approvals also remain after chat deletion because the host does not report deletions.
+- Stored apps and pictures are not deleted. Chat- and workspace-specific approvals also remain after the chat or clone is deleted because the host does not report deletions.
 - Approval changes from another chat can take up to 50 seconds to reach an open panel, or arrive when the app next makes a request.
 - NAT64 addresses (`64:ff9b::/96`) embedding private IPv4 addresses are not blocked.
 - The host does not block WebRTC connections, and apps control approval-prompt timing. Keep these [risks visible to users](users.md#known-risks); approvals are not an absolute security guarantee.

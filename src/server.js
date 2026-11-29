@@ -5,9 +5,6 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 
-// Morsels shown with the earlier show_morsel tool use this page, which learns which Morsel it
-// shows from the tool call.
-const SHELL_URI = 'ui://morsel/shell.html';
 // Each Morsel has its own page, with its ID and title built in. The chat host names the page's
 // tab, for example when it's pinned in a side view, after the title the page gives.
 const MORSEL_URI = 'ui://morsel/{morsel}';
@@ -34,7 +31,7 @@ To get data from the web, the Morsel's script calls \`await morsel.fetch(url, op
 
 The result gives the Morsel's ID. To change a Morsel, call update_morsel with its ID rather than creating a new Morsel. A Morsel appears only once in its chat, and the user may pin it in a side view: its show tool refuses to show it again, and the user sees each update where the Morsel is. So in replies, name the Morsel rather than saying it's above or below. If its show tool isn't available, for example after the chat was reopened, call this tool with only \`morsel\` set to the ID to add it back.
 
-A Morsel belongs to the chat that created it, and only that chat can show, change or read it. To use a Morsel from another chat, or a separate copy of one in this chat, call this tool with only \`clone\` set to its ID: that makes a new Morsel in this chat with the same title, HTML and approvals, which you then show and can change without affecting the original. list_morsels lists this chat's Morsels and those used recently in any chat.`;
+A Morsel belongs to the chat that created it, and only that chat can show, change or read it. To use a Morsel from another chat, or a separate copy of one in this chat, call this tool with only \`clone\` set to its ID: that makes a new Morsel in this chat with the same title, HTML and approvals, which you then show and can change without affecting the original. list_morsels lists this chat's Morsels and those kept or used recently in this chat's workspace.`;
 
 const updateDescription = `Change one of this chat's Morsels, by its ID from the create_morsel result. Wherever it is, in the chat or pinned in a side view, it restarts with the new version, and so does the Morsel when the chat is reopened. The Morsel keeps its ID, and approvals remembered for it still apply. Don't call its show tool afterwards: the Morsel is already in the chat, and the user sees the update there. To see its current HTML first, call read_morsel.
 
@@ -192,7 +189,7 @@ function createServer() {
 		'list_morsels',
 		{
 			title: 'List Morsels',
-			description: 'List Morsels as JSON: thisChat, the Morsels shown in this chat, newest first; kept, those the user keeps in the Morsels list on the Morsel canvas; and recent, those last shown or changed in any chat on this computer. Each has its id, title and version, and whether it\'s in this chat and belongs to this chat. Clone one with create_morsel to use it here if it doesn\'t belong to this chat.',
+			description: 'List Morsels as JSON: workspace, the folder of this chat\'s workspace (one clone of a repository with its worktrees, a folder outside any repository, or "No workspace" for plain chats); thisChat, the Morsels shown in this chat, newest first; kept, those the user keeps in this workspace\'s Morsels list on the Morsel canvas; and recent, those last shown or changed in this workspace\'s chats. Each has its id, title and version, and whether it\'s in this chat and belongs to this chat. Clone one with create_morsel to use it here if it doesn\'t belong to this chat.',
 			inputSchema: z.object({}),
 			annotations: { readOnlyHint: true, openWorldHint: false },
 			_meta: { ui: { visibility: ['model'] } },
@@ -303,7 +300,7 @@ function createServer() {
 				answer: z.enum(['once', 'deny', 'remember']).describe('Allow once, deny, or allow from now on.'),
 				scope: z.string().optional().describe('With remember: key of the scope to allow.'),
 				morsel: z.enum(['this', 'any']).optional().describe('With remember: for this Morsel or any Morsel.'),
-				chat: z.enum(['this', 'all']).optional().describe('With remember: in this chat or all chats.'),
+				where: z.enum(['chat', 'workspace', 'everywhere']).optional().describe('With remember: in this chat, in every chat in this workspace, or everywhere.'),
 			}),
 			_meta: { ui: { visibility: ['app'] } },
 		},
@@ -386,16 +383,6 @@ function createServer() {
 				return failed(error.message);
 			}
 		},
-	);
-
-	registerAppResource(
-		server,
-		'Morsel shell',
-		SHELL_URI,
-		{ description: 'Page that shows a Morsel shown with the earlier show_morsel tool.' },
-		async () => ({
-			contents: [{ uri: SHELL_URI, mimeType: RESOURCE_MIME_TYPE, text: shellHtml }],
-		}),
 	);
 
 	// The chat host reads a Morsel's page again when the chat is reopened, so this serves the

@@ -1,9 +1,16 @@
 // Remembered approvals for any Morsel ("grants"), shared by every chat's copy of the extension
 // through one JSON file. Approvals for one Morsel are kept with that Morsel (morsels.mjs).
+//
+// An approval of either kind applies in one chat (it has both chat and workspace), in every chat
+// in one workspace (it has workspace), or everywhere (it has neither).
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { replace, withLock } from './files.mjs';
+
+// Whether an approval applies in the chat `chat`, in the workspace `workspace`.
+export const appliesIn = (approval, { chat, workspace }) =>
+	(approval.workspace === undefined || approval.workspace === workspace) && (approval.chat === undefined || approval.chat === chat);
 
 export class GrantStore {
 	constructor(folder) {

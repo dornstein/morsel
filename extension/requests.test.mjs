@@ -5,7 +5,7 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { GrantStore } from './grants.mjs';
 import { MorselStore } from './morsels.mjs';
-import { RequestManager, moveMorselGrants } from './requests.mjs';
+import { RequestManager } from './requests.mjs';
 
 const root = await mkdtemp(path.join(tmpdir(), 'requests-'));
 after(() => rm(root, { recursive: true, force: true }));
@@ -19,13 +19,14 @@ async function setup() {
 	const folder = path.join(root, String(folders++));
 	const grants = new GrantStore(folder);
 	const morsels = new MorselStore(path.join(folder, 'morsels'));
-	await morsels.create(MORSEL, { title: 'Clock', html: '<p>clock</p>' });
-	return { grants, morsels, requests: new RequestManager({ chat: 'chat', grants, morsels, approvalTimeoutMs: 60_000 }) };
+	await morsels.create(MORSEL, { title: 'Clock', html: '<p>clock</p>', owner: 'chat', workspace: 'ws' });
+	return { grants, morsels, requests: new RequestManager({ chat: 'chat', workspace: async () => 'ws', grants, morsels, approvalTimeoutMs: 60_000 }) };
 }
 
-function send(requests, caller, { morsel = MORSEL, verdict = 'ask' } = {}) {
+// A request from this chat, or with `chat` and `workspace`, as if from another chat.
+function send(requests, caller, { morsel = MORSEL, verdict = 'ask', chat = 'chat', workspace = 'ws' } = {}) {
 	return requests.run(
-		{ kind: 'web', action: 'GET', target: 'https://example.com/', from: { chat: 'chat', morsel }, caller, chain: `${caller}-chain` },
+		{ kind: 'web', action: 'GET', target: 'https://example.com/', from: { chat, workspace, morsel }, caller, chain: `${caller}-chain` },
 		{
 			classify: async () => ({ verdict, display: { title: 'GET https://example.com/' }, scopes: [SCOPE], checked: {} }),
 			execute: async () => ({ result: 'sent', summary: 'HTTP 200' }),
@@ -74,7 +75,7 @@ test("Allow Always for this Morsel is kept with the Morsel and covers its later 
 	const { grants, morsels, requests } = await setup();
 	await morsels.create(OTHER, { title: 'Other', html: '<p>other</p>' });
 	const first = send(requests, 'frame-a', { verdict: 'ask-sticky' });
-	await requests.answer((await promptFor(requests, 'frame-a')).id, { answer: 'remember', scope: SCOPE.key, morsel: 'this', chat: 'this' });
+	await requests.answer((await promptFor(requests, 'frame-a')).id, { answer: 'remember', scope: SCOPE.key, morsel: 'this', where: 'chat' });
 	assert.equal(await first, 'sent');
 	assert.deepEqual((await morsels.approvals(MORSEL)).map(each => each.key), [SCOPE.key]);
 	assert.deepEqual(await grants.list(), []);
@@ -89,14 +90,15 @@ test("Allow Always for this Morsel is kept with the Morsel and covers its later 
 
 test("a Morsel's page sees its activity and approvals, and can revoke only its own", async () => {
 	const { grants, morsels, requests } = await setup();
-	const own = await morsels.addApproval(MORSEL, { kind: 'web', key: SCOPE.key, label: SCOPE.label, chat: 'chat' });
-	const any = await grants.add({ kind: 'web', key: 'site:example.org', label: 'example.org', chat: '*', morsel: '*' });
+	const own = await morsels.addApproval(MORSEL, { kind: 'web', key: SCOPE.key, label: SCOPE.label, workspace: 'ws', chat: 'chat' });
+	const any = await grants.add({ kind: 'web', key: 'site:example.org', label: 'example.org', morsel: '*' });
+	await grants.add({ kind: 'web', key: 'site:example.net', label: 'example.net', workspace: 'elsewhere', morsel: '*' });
 	await morsels.create(OTHER, { title: 'Other', html: '<p>other</p>' });
-	await morsels.addApproval(OTHER, { kind: 'web', key: SCOPE.key, label: SCOPE.label, chat: 'chat' });
+	await morsels.addApproval(OTHER, { kind: 'web', key: SCOPE.key, label: SCOPE.label, workspace: 'ws', chat: 'chat' });
 	await send(requests, 'frame-a', { verdict: 'ask-sticky' });
 
 	const view = await requests.watch({ caller: 'frame-a', morsel: MORSEL });
-	assert.deepEqual(view.approvals.map(({ id, own: mine }) => [id, mine]), [[own.id, true], [any.id, false]]);
+	assert.deepEqual(view.approvals.map(({ id, own: mine, where }) => [id, mine, where]), [[own.id, true, 'this chat'], [any.id, false, 'everywhere']]);
 	assert.deepEqual(view.activity.map(entry => [entry.kind, entry.status]), [['web', 'ok']]);
 	assert.equal(view.activity[0].from, undefined);
 	assert.equal((await requests.watch({ caller: 'frame-x', morsel: OTHER })).activity.length, 0);
@@ -112,14 +114,49 @@ test("a Morsel's page sees its activity and approvals, and can revoke only its o
 	assert.equal((await morsels.approvals(OTHER)).length, 1);
 });
 
-test("approvals for one Morsel move from the grants file into the Morsel's record, or are dropped if it isn't stored", async () => {
-	const { grants, morsels } = await setup();
-	const kept = await grants.add({ kind: 'web', key: SCOPE.key, label: SCOPE.label, chat: 'chat', morsel: MORSEL });
-	await grants.add({ kind: 'web', key: SCOPE.key, label: SCOPE.label, chat: 'chat', morsel: OTHER });
-	const any = await grants.add({ kind: 'web', key: SCOPE.key, label: SCOPE.label, chat: '*', morsel: '*' });
+// Whether a request is allowed by a remembered approval, without asking. One that asks is denied.
+async function covered(requests, caller, from) {
+	const sent = send(requests, caller, { verdict: 'ask-sticky', ...from });
+	for (;;) {
+		const { status } = requests.activity().findLast(entry => entry.caller === caller) ?? {};
+		if (status === 'ok') {
+			await sent;
+			return true;
+		}
+		if (status === 'waiting for approval') {
+			await requests.answer((await promptFor(requests, caller)).id, { answer: 'deny' });
+			await assert.rejects(sent, /denied/);
+			return false;
+		}
+		await new Promise(resolve => setImmediate(resolve));
+	}
+}
 
-	await moveMorselGrants(grants, morsels);
-	await moveMorselGrants(grants, morsels);
-	assert.deepEqual((await grants.list()).map(each => each.id), [any.id]);
-	assert.deepEqual(await morsels.approvals(MORSEL), [{ id: kept.id, created: kept.created, kind: 'web', key: SCOPE.key, label: SCOPE.label, chat: 'chat' }]);
+test('Allow Always in this chat, this workspace or everywhere covers requests from just there', async () => {
+	for (const [where, expected] of [
+		['chat', { thisChat: true, otherChat: false, otherWorkspace: false }],
+		['workspace', { thisChat: true, otherChat: true, otherWorkspace: false }],
+		['everywhere', { thisChat: true, otherChat: true, otherWorkspace: true }],
+	]) {
+		const { requests } = await setup();
+		const first = send(requests, 'frame-a', { verdict: 'ask-sticky' });
+		await requests.answer((await promptFor(requests, 'frame-a')).id, { answer: 'remember', scope: SCOPE.key, morsel: 'any', where });
+		assert.equal(await first, 'sent');
+		assert.deepEqual({
+			thisChat: await covered(requests, 'frame-b', {}),
+			otherChat: await covered(requests, 'frame-c', { chat: 'other' }),
+			otherWorkspace: await covered(requests, 'frame-d', { chat: 'other', workspace: 'elsewhere' }),
+		}, expected, where);
+	}
+});
+
+test("a request whose workspace isn't known can be allowed once or everywhere, not for its chat or workspace", async () => {
+	const { requests } = await setup();
+	const sent = send(requests, 'frame-a', { verdict: 'ask-sticky', workspace: null });
+	const prompt = await promptFor(requests, 'frame-a');
+	for (const where of ['chat', 'workspace']) {
+		await assert.rejects(requests.answer(prompt.id, { answer: 'remember', scope: SCOPE.key, morsel: 'any', where }), /workspace isn't known/);
+	}
+	await requests.answer(prompt.id, { answer: 'once' });
+	assert.equal(await sent, 'sent');
 });

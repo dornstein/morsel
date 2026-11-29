@@ -21,7 +21,7 @@ For an existing Morsel, use `update_morsel` with its ID instead of creating a re
 - A Morsel appears only once in its chat. Do not call its show tool again after updating it: the tool refuses, and the user already sees the update. In replies, name the Morsel rather than saying it's above or below.
 - If its show tool is missing after reopening the chat, call `create_morsel({ morsel: ID })` with only the ID to restore the tool. Call the show tool only if the Morsel isn't in the chat yet.
 
-A Morsel belongs to the chat that created it; only that chat can show, update, or read it. To reuse a Morsel from another chat, or to make a separate copy when the user asks for one, call `create_morsel({ clone: ID })` with only the ID, then call the show tool it adds. The clone is a new Morsel in this chat; updating it doesn't change the original. `list_morsels` lists this chat's Morsels and those the user kept or used recently in any chat, with their IDs.
+A Morsel belongs to the chat that created it; only that chat can show, update, or read it. To reuse a Morsel from another chat, or to make a separate copy when the user asks for one, call `create_morsel({ clone: ID })` with only the ID, then call the show tool it adds. The clone is a new Morsel in this chat; updating it doesn't change the original. `list_morsels` lists this chat's Morsels and those the user kept or used recently in this chat's workspace, with their IDs.
 
 ## HTML and presentation
 

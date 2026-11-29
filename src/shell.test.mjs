@@ -277,7 +277,7 @@ test('Allow Always discloses its scope, changes it without approval, and submits
 	const always = card.find('button', 'Allow Always');
 	const toggle = card.find('button', '\u25be');
 	const panel = card.children.find(node => node.className === 'scope-panel');
-	const [scope, morsel, chat] = panel.children.map(field => field.children[1]);
+	const [scope, morsel, where] = panel.children.map(field => field.children[1]);
 	assert.equal(panel.hidden, true);
 	assert.match(always.title, /Any request to https:\/\/example.com.*this Morsel.*this chat/);
 	toggle.listeners.click();
@@ -286,9 +286,9 @@ test('Allow Always discloses its scope, changes it without approval, and submits
 	assert.equal(scope.focused, true);
 	scope.value = webScopes[2].key;
 	morsel.value = 'any';
-	chat.value = 'all';
-	chat.listeners.change();
-	assert.match(always.title, /subdomains.*any Morsel.*all chats/);
+	where.value = 'workspace';
+	where.listeners.change();
+	assert.match(always.title, /subdomains.*any Morsel.*this workspace/);
 	assert.equal(app.calls('morsel_answer').length, 0);
 	card.listeners.keydown({ key: 'Escape', preventDefault() {} });
 	assert.equal(panel.hidden, true);
@@ -300,7 +300,7 @@ test('Allow Always discloses its scope, changes it without approval, and submits
 	always.listeners.click();
 	const answer = app.calls('morsel_answer')[0];
 	assert.deepEqual(JSON.parse(JSON.stringify(answer.params.arguments)), {
-		prompt: 'prompt-1', answer: 'remember', scope: webScopes[2].key, morsel: 'any', chat: 'all',
+		prompt: 'prompt-1', answer: 'remember', scope: webScopes[2].key, morsel: 'any', where: 'workspace',
 	});
 	assert.equal(scope.disabled, true);
 	assert.equal(toggle.disabled, true);
@@ -314,19 +314,19 @@ test('Allow Always discloses its scope, changes it without approval, and submits
 test('every scope combination remains available, and unknown Morsels default explicitly to any', async () => {
 	for (const scopeKey of webScopes.map(scope => scope.key)) {
 		for (const morselValue of ['this', 'any']) {
-			for (const chatValue of ['this', 'all']) {
+			for (const whereValue of ['chat', 'workspace', 'everywhere']) {
 				const app = await promptedMorsel();
 				const [card] = app.prompts.children;
 				const panel = card.children.find(node => node.className === 'scope-panel');
-				const [scope, morsel, chat] = panel.children.map(field => field.children[1]);
+				const [scope, morsel, where] = panel.children.map(field => field.children[1]);
 				scope.value = scopeKey;
 				morsel.value = morselValue;
-				chat.value = chatValue;
+				where.value = whereValue;
 				card.find('button', 'Allow Always').listeners.click();
 				const answer = app.calls('morsel_answer')[0].params.arguments;
 				assert.equal(answer.scope, scopeKey);
 				assert.equal(answer.morsel, morselValue);
-				assert.equal(answer.chat, chatValue);
+				assert.equal(answer.where, whereValue);
 			}
 		}
 	}
@@ -394,7 +394,7 @@ test("the bar below the Morsel switches between the Morsel, its approvals and a 
 		{ kind: 'web', chain: 'c1', what: 'GET https://time.example/now/', status: 'failed', ms: 30, detail: 'TLS handshake failed', time },
 	], approvals: [
 		{ id: 'own-1', label: 'Any request to https://time.example', where: 'this chat', own: true },
-		{ id: 'any-1', label: 'Any https request to example.org', where: 'all chats', own: false },
+		{ id: 'any-1', label: 'Any https request to example.org', where: 'this workspace', own: false },
 	] };
 	app.reply({ id: app.calls('morsel_watch')[0].id, result: toolText(view) });
 	await tick();

@@ -23,11 +23,13 @@ Ask **"Show a countdown timer counting down from 100."** Use it in chat or pin i
 
 Open **Add Tab > Canvas > Morsel**, or ask Copilot to open the Morsel canvas:
 
-- Choose a card to clone it into this chat. Changes to the copy do not affect the original.
-- Choose the star to keep it. **Recent** shows up to 16 other families; clones share an entry.
+- Choose **Clone** on a card to clone it into this chat. Clicking or double-clicking elsewhere on the card does not clone it. Changes to the copy do not affect the original.
+- Choose the star to keep it. **Recent** shows up to 16 other Morsels.
 - Choose **✕**, then **Remove from list**, to remove the entry, not delete its stored app.
 
-A clone receives the latest app and approvals applicable to this chat or all chats. Titles and pictures from every chat and workspace appear in the shared canvas, and Copilot in any chat can list and clone them.
+The canvas and Copilot list only the Morsels used in this chat's workspace. A workspace is one copy of a repository on your computer: the folder you cloned it into, including the worktrees Copilot makes from it. Cloning the same repository again somewhere else makes a separate workspace with its own list. A folder that isn't in a repository is a workspace of its own, and chats without a folder share one list.
+
+A clone receives the latest app and the approvals that apply in this chat and workspace. Every Morsel is stored for your account on this computer, so a chat in any workspace can still clone one by its ID.
 
 ## Approve web requests
 
@@ -39,7 +41,7 @@ When a request needs permission, a prompt appears above its Morsel:
 | **Deny** | Do not send it; the app receives an error. |
 | **Allow Always** (HTTPS) | Send it and remember permission for matching requests. |
 
-Read the tooltip before **Allow Always**. Its arrow selects the request scope (exact method and URL, origin, or site and subdomains), which Morsels (this one or any), and which chats (this one or all). Defaults are the origin, this Morsel, and this chat. Selector changes grant nothing until you click **Allow Always**.
+Read the tooltip before **Allow Always**. Its arrow selects the request scope (exact method and URL, origin, or site and subdomains), which Morsels (this one or any), and where (this chat, every chat in this workspace, or everywhere). Defaults are the origin, this Morsel, and this chat. Selector changes grant nothing until you click **Allow Always**.
 
 Plain HTTP requires approval every time. Unsupported URL schemes, embedded credentials, and local/private or special-use addresses are blocked even with remembered approval, except for the [known NAT64 gap](how-it-works.md#known-limitations).
 
@@ -49,7 +51,7 @@ Requests come from your machine without browser cookies or sign-ins. Redirects a
 
 Move over or tab into a Morsel to reveal its bar. **Approvals** lists applicable permissions; **Trace** shows requests, decisions, timing, and errors. **Morsel** returns to the app, which keeps running while either panel is open.
 
-Revoke this Morsel's approvals below it. Revoke approvals for **any Morsel** on the canvas's **Approvals** page. Revocation affects future matching requests.
+Revoke this Morsel's approvals below it. Revoke approvals for **any Morsel** on the canvas's **Approvals** page, which lists those that can apply in this workspace. Revocation affects future matching requests.
 
 Trace does not record request or response bodies and clears when extensions restart.
 
@@ -58,7 +60,6 @@ Trace does not record request or response bodies and clears when extensions rest
 - **Nothing appears:** check `chat.mcp.apps.enabled`, reload extensions or start a new chat, then ask Copilot to create and show the app.
 - **A request fails:** inspect **Trace** or ask Copilot to inspect the activity.
 - **Already shown:** ask to update the existing app, not show another copy.
-- **An old app cannot be updated:** ask Copilot to recreate it; apps from before storage support are not stored.
 
 ## Limits and privacy
 
