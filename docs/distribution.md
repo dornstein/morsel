@@ -6,8 +6,8 @@ This page tracks how Morsel reaches people. Morsel is a personal project: its so
 
 | Route | Audience | Status |
 | --- | --- | --- |
-| [Straight from GitHub](#straight-from-github) | Anyone | Not started; the repository is private today |
-| [Agency playground](#agency-playground) | Microsoft early adopters | Not started |
+| [Straight from GitHub](#straight-from-github) | Anyone | 0.1.1 released; installs as `morsel@morsel` for people who can see the repository, which is private today |
+| [Agency playground](#agency-playground) | Microsoft early adopters | 0.1.1 in [playground PR 33847](https://github.com/agency-microsoft/playground/pull/33847), waiting for a teammate's approval |
 | [Agency curated](#agency-curated) | All Microsoft employees | After the playground |
 
 ## Package: one Copilot plugin
@@ -96,9 +96,9 @@ Morsel needs a host that runs Copilot extensions and renders MCP Apps.
 - [ ] Try Morsel in a Chat view Copilot CLI session and in the GitHub Copilot app, then update the [host requirements](users.md#set-up).
 - [x] Package Morsel as a plugin, including the authoring skill.
 - [x] Write the release script.
-- [ ] Try the installed plugin in a new Agents window chat.
+- [x] Try the installed plugin in a new Agents window chat.
 - [ ] Try installing from the marketplace in VS Code, and check that Morsel's extension loads.
 - [ ] Find a reviewer with Agency Open Contributor access.
-- [ ] Run the first release (`npm run release`), which opens the playground PR.
+- [x] Run the first release (`npm run release`), which opens the playground PR.
 - [ ] Make the repository public, with a license.
 - [ ] After early adopters have used it, run `curated-preflight`, then promote.
