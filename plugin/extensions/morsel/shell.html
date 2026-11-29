@@ -1,0 +1,1382 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Morsel</title>
+<style>
+	html, body { margin: 0; background: transparent; }
+	/* The rails above and below the Morsel: prompts on top, tabs below. */
+	:root {
+		--morsel-rail-background: color-mix(in srgb, var(--color-text-primary, CanvasText) 7%, transparent);
+		/* Lines between rows. Mixed from the text color, since the theme's border color can be unset. */
+		--morsel-divider: color-mix(in srgb, var(--color-text-primary, CanvasText) 12%, transparent);
+	}
+	body {
+		color: var(--color-text-primary);
+		font-family: var(--font-sans);
+		font-size: var(--font-text-md-size, 13px);
+	}
+	#morsel-status { padding: 12px; color: var(--color-text-secondary); }
+	#morsel-frame { display: block; width: 100%; height: 0; border: 0; }
+	#morsel-error {
+		margin: 8px 12px;
+		padding: 6px 8px;
+		border-left: 3px solid var(--color-border-danger, #c33);
+		color: var(--color-text-danger, #c33);
+		font-family: var(--font-mono);
+		font-size: var(--font-text-sm-size, 11px);
+		white-space: pre-wrap;
+	}
+	#morsel-error.refused {
+		border-left-color: var(--color-border-primary);
+		color: var(--color-text-secondary);
+		font-family: inherit;
+		font-size: inherit;
+	}
+
+	#morsel-prompts {
+		border-bottom: 1px solid var(--color-border-primary);
+		background: var(--morsel-rail-background);
+	}
+	#morsel-prompts[hidden] { display: none; }
+	.prompt { padding: 10px 12px; }
+	.prompt + .prompt { border-top: 1px solid var(--color-border-primary); }
+	.prompt h2 { margin: 0 0 4px; font-size: inherit; font-weight: 600; }
+	.prompt .target { display: flex; align-items: center; gap: 6px; min-width: 0; }
+	.prompt .target-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--font-text-sm-size, 12px); }
+	.prompt .target .copy { flex: none; padding: 2px 6px; font-size: var(--font-text-sm-size, 12px); }
+	.prompt pre {
+		margin: 6px 0 0;
+		padding: 4px 6px;
+		max-height: 120px;
+		overflow: auto;
+		border: 1px solid var(--color-border-primary);
+		border-radius: 4px;
+		color: var(--color-text-secondary);
+		font-family: var(--font-mono);
+		font-size: var(--font-text-sm-size, 12px);
+		white-space: pre-wrap;
+		word-break: break-word;
+	}
+	.prompt .note { margin: 6px 0 0; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+	.prompt .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+	.prompt .split { display: inline-flex; }
+	.prompt .split .always { border-radius: 4px 0 0 4px; }
+	.prompt .split .scope-toggle { border-radius: 0 4px 4px 0; border-left: 0; padding: 3px 7px; }
+	.prompt .scope-panel { margin-top: 8px; padding: 8px; border: 1px solid var(--color-border-primary); border-radius: 4px; background: var(--color-background-primary); }
+	.prompt .scope-panel[hidden] { display: none; }
+	.prompt .scope-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+	.prompt .scope-field + .scope-field { margin-top: 8px; }
+	.prompt button {
+		font: inherit;
+		padding: 3px 12px;
+		border: 1px solid var(--vscode-button-border, var(--color-border-primary));
+		border-radius: 4px;
+		background: var(--vscode-button-secondaryBackground, transparent);
+		color: var(--vscode-button-secondaryForeground, inherit);
+		cursor: pointer;
+	}
+	.prompt button.primary {
+		background: var(--vscode-button-background, #0e639c);
+		color: var(--vscode-button-foreground, #fff);
+	}
+	.prompt button:disabled { opacity: .5; cursor: default; }
+	.prompt select {
+		font: inherit;
+		max-width: 100%;
+		padding: 2px 4px;
+		border: 1px solid var(--vscode-dropdown-border, var(--color-border-primary));
+		border-radius: 4px;
+		background: var(--vscode-dropdown-background, transparent);
+		color: var(--vscode-dropdown-foreground, inherit);
+	}
+	.prompt :focus-visible { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: 1px; }
+	.prompt .error { margin-top: 6px; color: var(--color-text-danger, #c33); white-space: pre-wrap; }
+	.prompt .error:empty { display: none; }
+	@media (max-width: 380px) {
+		.prompt .actions button:not(.scope-toggle) { padding-inline: 8px; }
+	}
+
+	/* The Morsel's frame keeps running, laid out but out of sight, while a tab's panel shows in
+	   its place. */
+	#morsel-main { position: relative; }
+	#morsel-main.viewing-panel > #morsel-frame { position: absolute; top: 0; left: 0; visibility: hidden; pointer-events: none; }
+	#morsel-panel {
+		box-sizing: border-box;
+		min-height: var(--morsel-height, 0px);
+		max-height: max(var(--morsel-height, 0px), 320px);
+		overflow: auto;
+		padding: 4px 12px 8px;
+		font-size: var(--font-text-sm-size, 12px);
+	}
+	#morsel-panel[hidden] { display: none; }
+	#morsel-panel .empty, #morsel-panel .note { margin: 6px 0 0; color: var(--color-text-secondary); }
+	#morsel-panel :focus-visible { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: 1px; }
+
+	#morsel-bar {
+		display: flex;
+		gap: 2px;
+		padding: 0 8px;
+		border-top: 1px solid var(--color-border-primary);
+		background: var(--morsel-rail-background);
+		font-size: 10px;
+		line-height: 13px;
+		transition: background-color .15s, border-color .15s;
+	}
+	#morsel-bar > * { transition: opacity .15s; }
+	/* While the Morsel isn't being used, the bar keeps its place but shows nothing. Its tabs can
+	   still get keyboard focus, which shows it. */
+	#morsel-bar.resting { background: transparent; border-top-color: transparent; }
+	#morsel-bar.resting > * { opacity: 0; }
+	@media (prefers-reduced-motion: reduce) {
+		#morsel-bar, #morsel-bar > * { transition: none; }
+	}
+	#morsel-bar [role="tab"] {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 3px 6px 4px;
+		border: 0;
+		border-top: 2px solid transparent;
+		background: transparent;
+		color: var(--color-text-secondary);
+		font: inherit;
+		cursor: pointer;
+	}
+	#morsel-bar [role="tab"]:hover { color: var(--color-text-primary); }
+	#morsel-bar [role="tab"][aria-selected="true"] { border-top-color: var(--vscode-panelTitle-activeBorder, var(--color-text-info, #3794ff)); color: var(--color-text-primary); }
+	#morsel-bar :focus-visible { outline: 1px solid var(--vscode-focusBorder, #007fd4); outline-offset: -1px; }
+	#morsel-bar .count { padding: 0 4px; border-radius: 7px; background: var(--vscode-badge-background, #616161); color: var(--vscode-badge-foreground, #fff); font-size: 9px; }
+	#morsel-bar .alert { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--color-text-danger, #c33); }
+	#morsel-bar .count[hidden], #morsel-bar .alert[hidden] { display: none; }
+
+	.pill { display: inline-block; padding: 0 7px; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 18px; white-space: nowrap; color: var(--tone, var(--color-text-secondary)); background: color-mix(in srgb, var(--tone, var(--color-text-primary)) 14%, transparent); }
+	.tone-ok { --tone: var(--color-text-success, #3fb950); }
+	.tone-bad { --tone: var(--color-text-danger, #f85149); }
+	.tone-warn { --tone: var(--color-text-warning, #d29922); }
+	.tone-info { --tone: var(--color-text-info, #4493f8); }
+	.trace { margin: 0; padding: 0; list-style: none; }
+	.trace li { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; padding: 6px 0; }
+	.trace li + li { border-top: 1px solid var(--morsel-divider); }
+	.trace li > * { grid-column: 1; min-width: 0; }
+	.trace time { grid-column: 2; grid-row: 1; color: var(--color-text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.trace .what { color: var(--color-text-primary); font-family: var(--font-mono); word-break: break-all; }
+	.trace .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 2px; color: var(--color-text-secondary); }
+	.trace .decision { margin-top: 2px; color: var(--color-text-secondary); overflow-wrap: anywhere; }
+	.trace .problem { margin-top: 2px; overflow-wrap: anywhere; }
+	.trace li.event .shown { color: var(--color-text-primary); font-weight: 600; overflow-wrap: anywhere; }
+	.trace li.event .shown span { color: var(--color-text-secondary); font-weight: normal; }
+
+	.approvals { margin: 0; padding: 0; list-style: none; }
+	.approvals li { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+	.approvals li + li { border-top: 1px solid var(--morsel-divider); }
+	.approvals .allows { flex: 1; min-width: 0; color: var(--color-text-primary); overflow-wrap: anywhere; }
+	.approvals .scope { color: var(--color-text-secondary); }
+	.approvals .problem { color: var(--color-text-danger, #c33); }
+	.approvals .problem:empty { display: none; }
+	.approvals button {
+		flex: none;
+		font: inherit;
+		padding: 1px 8px;
+		border: 1px solid var(--vscode-button-border, var(--color-border-primary));
+		border-radius: 4px;
+		background: var(--vscode-button-secondaryBackground, transparent);
+		color: var(--vscode-button-secondaryForeground, inherit);
+		cursor: pointer;
+	}
+	.approvals button:disabled { opacity: .5; cursor: default; }
+</style>
+<script type="text/plain" id="morsel-frame-script">
+(() => {
+	// Runs first in the Morsel's frame. The frame has an origin of its own, so the Morsel's code
+	// can't reach the page around it. This asks that page, with messages, to send web requests,
+	// open links, show errors and fit the frame to the Morsel, and takes theme changes from it.
+	const shell = window.parent;
+	const send = message => shell.postMessage(message, '*');
+	// Statuses whose Response must have no body.
+	const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
+	const pending = new Map();
+	let nextId = 1;
+
+	window.addEventListener('message', event => {
+		if (event.source !== shell) {
+			return;
+		}
+		const message = event.data;
+		if (message?.type === 'theme') {
+			const theme = document.querySelector('style[data-morsel-theme]');
+			if (theme) {
+				theme.textContent = String(message.css);
+			}
+		} else if (message?.type === 'fetched') {
+			const waiter = pending.get(message.id);
+			if (waiter) {
+				pending.delete(message.id);
+				if (message.error !== undefined) {
+					waiter.reject(new Error(String(message.error)));
+				} else {
+					waiter.resolve(message.reply);
+				}
+			}
+		} else if (message?.type === 'snapshot') {
+			snapshot().then(
+				image => send({ type: 'snapshot', id: message.id, image }),
+				error => send({ type: 'snapshot', id: message.id, error: String(error?.message ?? error) }),
+			);
+		}
+	});
+
+	// Draws the top of the Morsel as a small PNG, for the Morsel canvas's cards. A copy of the
+	// page is drawn as an SVG image, which doesn't run scripts or load anything, so canvases
+	// become images, CSS added by script is written out, and form fields keep what's in them.
+	const SNAPSHOT_WIDTH = 480;
+	async function snapshot() {
+		const root = document.documentElement;
+		const width = Math.max(1, Math.ceil(root.clientWidth));
+		const height = Math.max(1, Math.min(Math.ceil(root.scrollHeight), Math.ceil(width * 3 / 4)));
+		const copy = root.cloneNode(true);
+		const selector = 'style, canvas, input, textarea, select';
+		const copies = copy.querySelectorAll(selector);
+		root.querySelectorAll(selector).forEach((from, index) => {
+			const to = copies[index];
+			try {
+				if (from.localName === 'style' && from.sheet) {
+					to.textContent = Array.from(from.sheet.cssRules, rule => rule.cssText).join('\n');
+				} else if (from.localName === 'canvas') {
+					const image = document.createElement('img');
+					image.src = from.toDataURL();
+					for (const name of ['id', 'class', 'style']) {
+						if (from.hasAttribute(name)) {
+							image.setAttribute(name, from.getAttribute(name));
+						}
+					}
+					const box = from.getBoundingClientRect();
+					image.style.width = `${box.width}px`;
+					image.style.height = `${box.height}px`;
+					to.replaceWith(image);
+				} else if (from.localName === 'textarea') {
+					to.textContent = from.value;
+				} else if (from.localName === 'select') {
+					Array.from(from.options, (option, at) => to.options[at]?.toggleAttribute('selected', option.selected));
+				} else if (from.type === 'checkbox' || from.type === 'radio') {
+					to.toggleAttribute('checked', from.checked);
+				} else if (from.type !== 'password' && from.type !== 'file') {
+					to.setAttribute('value', from.value);
+				}
+			} catch {
+				// A canvas that can't be read is drawn as it is in the copy: empty.
+			}
+		});
+		for (const sheet of document.adoptedStyleSheets ?? []) {
+			const style = document.createElement('style');
+			style.textContent = Array.from(sheet.cssRules, rule => rule.cssText).join('\n');
+			copy.querySelector('head')?.append(style);
+		}
+		for (const script of copy.querySelectorAll('script')) {
+			script.remove();
+		}
+		const computed = getComputedStyle(root);
+		// In the SVG, the copy's root is inside the <svg> element, which becomes :root.
+		const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" style="font-size: ${computed.fontSize}">`
+			+ `<foreignObject width="100%" height="100%">${new XMLSerializer().serializeToString(copy)}</foreignObject></svg>`;
+		const image = new Image();
+		await new Promise((resolve, reject) => {
+			image.onload = resolve;
+			image.onerror = () => reject(new Error("The Morsel's page couldn't be drawn."));
+			image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+		});
+		const scale = Math.min(window.devicePixelRatio || 1, SNAPSHOT_WIDTH / width);
+		const canvas = document.createElement('canvas');
+		canvas.width = Math.max(1, Math.round(width * scale));
+		canvas.height = Math.max(1, Math.round(height * scale));
+		const context = canvas.getContext('2d');
+		// The Morsel's background is transparent, over the chat's.
+		context.fillStyle = computed.getPropertyValue('--color-background-primary').trim() || (computed.colorScheme.includes('dark') ? '#1f1f1f' : '#ffffff');
+		context.fillRect(0, 0, canvas.width, canvas.height);
+		context.drawImage(image, 0, 0, canvas.width, canvas.height);
+		return canvas.toDataURL('image/png');
+	}
+
+	function toResponse(reply) {
+		const bytes = NULL_BODY_STATUSES.has(reply.status) ? null : Uint8Array.from(atob(reply.body), char => char.charCodeAt(0));
+		let response;
+		try {
+			response = new Response(bytes, { status: reply.status, statusText: reply.statusText, headers: reply.headers });
+		} catch {
+			// Some servers send a status text the Response constructor rejects.
+			response = new Response(bytes, { status: reply.status, headers: reply.headers });
+		}
+		Object.defineProperty(response, 'url', { value: reply.url });
+		return response;
+	}
+
+	// The page around the frame sends the request through the Morsel extension, which may hold
+	// it until the user answers its prompt.
+	window.morsel = Object.freeze({
+		async fetch(url, options = {}) {
+			const { method = 'GET', headers, body } = options;
+			if (body != null && typeof body !== 'string') {
+				throw new TypeError('morsel.fetch only sends text bodies. Use JSON.stringify for JSON.');
+			}
+			const request = {
+				type: 'fetch',
+				id: nextId++,
+				url: String(url),
+				method: String(method),
+				headers: Object.fromEntries(new Headers(headers ?? {})),
+				...(body != null && { body }),
+			};
+			const reply = await new Promise((resolve, reject) => {
+				pending.set(request.id, { resolve, reject });
+				send(request);
+			});
+			return toResponse(reply);
+		},
+	});
+
+	// The frame can't open browser tabs; the page around it asks the host to open the link.
+	document.addEventListener('click', event => {
+		if (event.defaultPrevented || event.button !== 0 || typeof event.target?.closest !== 'function') {
+			return;
+		}
+		const link = event.target.closest('a[href]');
+		const href = link?.getAttribute('href');
+		if (!href || href.startsWith('#') || link.hasAttribute('download')) {
+			return;
+		}
+		const url = new URL(link.href);
+		if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+			return;
+		}
+		event.preventDefault();
+		send({ type: 'open-link', url: url.href });
+	});
+
+	window.addEventListener('error', event => send({ type: 'error', message: event.message || String(event.error) }));
+	window.addEventListener('unhandledrejection', event => send({ type: 'error', message: event.reason?.message ?? String(event.reason) }));
+
+	// Tells the page around it that the user is using the Morsel, which the page can't see
+	// itself, so it can show the tab bar below. At most twice a second.
+	let lastActive = 0;
+	const active = () => {
+		const now = Date.now();
+		if (now - lastActive >= 500) {
+			lastActive = now;
+			send({ type: 'activity' });
+		}
+	};
+	for (const name of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'focusin', 'touchstart']) {
+		window.addEventListener(name, active, { capture: true, passive: true });
+	}
+
+	// Keeps the frame as tall as the Morsel's content. Measuring happens in an animation frame
+	// so it never changes sizes during a ResizeObserver callback.
+	let queued = false;
+	let lastHeight;
+	function measure() {
+		if (queued) {
+			return;
+		}
+		queued = true;
+		requestAnimationFrame(() => {
+			queued = false;
+			const root = document.documentElement;
+			const previous = root.style.height;
+			root.style.height = 'max-content';
+			const height = Math.ceil(root.getBoundingClientRect().height);
+			root.style.height = previous;
+			if (height !== lastHeight) {
+				lastHeight = height;
+				send({ type: 'size', height });
+			}
+		});
+	}
+	const observer = new ResizeObserver(measure);
+	observer.observe(document.documentElement);
+	document.addEventListener('DOMContentLoaded', () => {
+		observer.observe(document.body);
+		measure();
+	}, { once: true });
+	send({ type: 'ready' });
+})();
+</script>
+<script>
+(() => {
+	// Speaks the MCP Apps postMessage protocol with the chat host, then shows the Morsel's latest
+	// stored version. Each Morsel has its own page, with its ID and title built in. Each version
+	// runs in its own sandboxed frame inside this page, so a newer version replaces it whole. The
+	// frame has an origin of its own, so the Morsel's code can't reach this page: it asks for
+	// what it needs with messages, and the prompts for its requests that need the user's answer
+	// show on this page, above the frame.
+	const PROTOCOL_VERSION = '2026-01-26';
+	// { id, title } on a Morsel's own page; the server fills this in.
+	const PAGE_MORSEL = /* morsel */ null;
+	// What VS Code allows this page, except sharing its origin.
+	const FRAME_SANDBOX = 'allow-scripts allow-forms allow-pointer-lock allow-downloads';
+	const pending = new Map();
+	let nextId = 1;
+	let started = false;
+	// Set when this page's show tool refused to show the Morsel.
+	let refused = false;
+	let frame;
+	// A new ID for each frame. It goes with the frame's requests, so this page shows the
+	// prompts they wait on and a newer version's frame doesn't show an older one's.
+	let caller;
+	const hostVariables = new Set();
+
+	const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+	const send = message => window.parent.postMessage({ jsonrpc: '2.0', ...message }, '*');
+	const notify = (method, params) => send({ method, params });
+	const request = (method, params) => new Promise((resolve, reject) => {
+		const id = nextId++;
+		pending.set(id, { resolve, reject });
+		send({ id, method, params });
+	});
+	const randomId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+
+	const log = (level, data) => notify('notifications/message', { level, logger: 'morsel', data });
+
+	// Calls a Morsel server tool and returns its text, or throws its error.
+	async function callTool(name, args, failure) {
+		const result = await request('tools/call', { name, arguments: args });
+		const text = (result?.content ?? [])
+			.filter(part => part.type === 'text')
+			.map(part => part.text)
+			.join('\n');
+		if (result?.isError) {
+			throw new Error(text || failure);
+		}
+		return text;
+	}
+
+	// VS Code keeps an app's frame running while it's scrolled out of view only if the app
+	// offers tools, so the shell offers this one to stop the Morsel restarting on scroll.
+	const STATUS_TOOL = {
+		name: 'morsel_status',
+		title: 'Morsel status',
+		description: 'Reports that a Morsel shown in this chat is running. Not needed for normal use.',
+		inputSchema: { type: 'object', properties: {} },
+	};
+
+	// Who this Morsel is, sent with each request so its activity can show it.
+	const MORSEL_ID = PAGE_MORSEL?.id;
+	let morselTitle = PAGE_MORSEL?.title;
+	if (morselTitle) {
+		document.title = morselTitle;
+	}
+	const VERSION_TOOL = 'morsel_version';
+	const WATCH_TOOL = 'morsel_watch';
+	const ANSWER_TOOL = 'morsel_answer';
+	// Where Allow Always can remember a permission: the chat, every chat in its workspace (one
+	// clone of a repository with its worktrees), or everywhere.
+	const WHERE = [['chat', 'this chat'], ['workspace', 'this workspace'], ['everywhere', 'everywhere']];
+	const REVOKE_TOOL = 'morsel_revoke';
+	const THUMBNAIL_TOOL = 'morsel_thumbnail';
+	const WATCH_RETRY_MS = 15_000;
+	const WATCH_MIN_MS = 1_000;
+
+	function element(tag, className, text) {
+		const node = document.createElement(tag);
+		if (className) {
+			node.className = className;
+		}
+		if (text !== undefined) {
+			node.textContent = text;
+		}
+		return node;
+	}
+
+	function showError(text) {
+		let box = document.getElementById('morsel-error');
+		if (!box) {
+			box = document.createElement('div');
+			box.id = 'morsel-error';
+			// Above the bar, with the Morsel it's about.
+			const bar = document.getElementById('morsel-bar');
+			if (bar) {
+				bar.before(box);
+			} else {
+				document.body.appendChild(box);
+			}
+		}
+		box.textContent = text;
+	}
+
+	function reportError(text) {
+		showError(text);
+		log('error', text);
+	}
+
+	// Sends a web request for the Morsel's frame. The Morsel server's fetch tool passes it to
+	// the Morsel extension, which sends it only if it's allowed.
+	async function frameFetch(target, frameCaller, message) {
+		const headers = {};
+		if (message.headers && typeof message.headers === 'object') {
+			for (const [name, value] of Object.entries(message.headers)) {
+				headers[String(name)] = String(value);
+			}
+		}
+		inFlight++;
+		watchPage();
+		let reply;
+		try {
+			const text = await callTool('fetch', {
+				url: String(message.url),
+				method: String(message.method ?? 'GET'),
+				headers,
+				...(typeof message.body === 'string' && { body: message.body }),
+				from: {
+					...(MORSEL_ID && { morsel: MORSEL_ID }),
+					...(morselTitle && { title: morselTitle }),
+				},
+				caller: frameCaller,
+			}, 'morsel.fetch failed.');
+			reply = { reply: JSON.parse(text) };
+		} catch (error) {
+			reply = { error: error.message };
+		} finally {
+			inFlight--;
+			// One more look, so the bar shows how the request ended.
+			watchPage();
+			if (target === frame) {
+				askSnapshot(SNAPSHOT_AFTER_FETCH_MS);
+			}
+		}
+		target.contentWindow?.postMessage({ type: 'fetched', id: message.id, ...reply }, '*');
+	}
+
+	// The Morsel canvas shows a picture of each of the chat's Morsels. This page asks the frame
+	// for one a little after the frame starts and after its first few requests end, and keeps it
+	// for the version the frame runs.
+	const SNAPSHOT_AFTER_START_MS = 2_000;
+	const SNAPSHOT_AFTER_FETCH_MS = 1_500;
+	const SNAPSHOTS_PER_FRAME = 4;
+	const SNAPSHOT_PREFIX = 'data:image/png;base64,';
+	const SNAPSHOT_MAX_LENGTH = 1_400_000;
+	// The stored version the frame runs, if it runs one.
+	let frameVersion;
+	let snapshots = 0;
+	let snapshotWait;
+	let snapshotRequest;
+
+	function askSnapshot(ms) {
+		if (snapshotWait || snapshots >= SNAPSHOTS_PER_FRAME || frameVersion === undefined) {
+			return;
+		}
+		const wait = snapshotWait = {};
+		setTimeout(() => {
+			if (snapshotWait !== wait) {
+				return;
+			}
+			snapshotWait = undefined;
+			if (!MORSEL_ID) {
+				return;
+			}
+			snapshots++;
+			snapshotRequest = randomId();
+			frame?.contentWindow?.postMessage({ type: 'snapshot', id: snapshotRequest }, '*');
+		}, ms);
+	}
+
+	async function saveSnapshot(message) {
+		if (!snapshotRequest || message.id !== snapshotRequest) {
+			return;
+		}
+		snapshotRequest = undefined;
+		const { image, error } = message;
+		if (typeof image !== 'string' || !image.startsWith(SNAPSHOT_PREFIX) || image.length > SNAPSHOT_PREFIX.length + SNAPSHOT_MAX_LENGTH) {
+			log('warning', `Couldn't take a picture of this Morsel: ${typeof error === 'string' ? error : 'the frame sent no PNG image.'}`);
+			return;
+		}
+		try {
+			await callTool(THUMBNAIL_TOOL, { morsel: MORSEL_ID, version: frameVersion, image: image.slice(SNAPSHOT_PREFIX.length) }, "Couldn't save a picture of this Morsel.");
+		} catch (failure) {
+			log('warning', failure.message);
+		}
+	}
+
+	async function openLink(href) {
+		let url;
+		try {
+			url = new URL(String(href));
+		} catch {
+			return;
+		}
+		if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+			return;
+		}
+		try {
+			const result = await request('ui/open-link', { url: url.href });
+			if (result?.isError) {
+				throw new Error('The chat host declined to open the link.');
+			}
+		} catch (error) {
+			reportError(`Couldn't open ${url.href}: ${error.message}`);
+		}
+	}
+
+	// What the Morsel's frame asks for. Its code can send anything, so each request is checked.
+	function fromFrame(target, message) {
+		switch (message?.type) {
+			case 'ready':
+				target.contentWindow?.postMessage({ type: 'theme', css: frameCss() }, '*');
+				askSnapshot(SNAPSHOT_AFTER_START_MS);
+				break;
+			case 'snapshot':
+				saveSnapshot(message);
+				break;
+			case 'fetch':
+				frameFetch(target, caller, message);
+				break;
+			case 'open-link':
+				openLink(message.url);
+				break;
+			case 'error':
+				reportError(String(message.message));
+				break;
+			case 'activity':
+				wakeBar();
+				break;
+			case 'size':
+				if (Number.isFinite(message.height) && message.height >= 0) {
+					target.style.height = `${Math.ceil(message.height)}px`;
+					// The Approvals and Trace tabs take at least the Morsel's height.
+					if (target === frame) {
+						document.getElementById('morsel-main').style.setProperty('--morsel-height', target.style.height);
+					}
+				}
+				break;
+		}
+	}
+
+	// The prompts shown, by ID, and the ones answered here that the next check may still list.
+	const shownPrompts = new Map();
+	const answered = new Set();
+	const nouns = { web: 'web request' };
+
+	function select(options, value) {
+		const node = element('select');
+		for (const [optionValue, label, disabled] of options) {
+			const option = element('option', undefined, label);
+			option.value = optionValue;
+			option.disabled = Boolean(disabled);
+			node.append(option);
+		}
+		node.value = value;
+		return node;
+	}
+
+	function promptCard({ id, kind, from, verdict, reason, display, scopes }) {
+		const card = element('section', 'prompt');
+		const heading = element('h2', undefined, `Allow this ${nouns[kind] ?? 'request'}?`);
+		heading.id = `prompt-${id}`;
+		card.setAttribute('aria-labelledby', heading.id);
+		const target = element('div', 'target');
+		const targetText = element('div', 'target-text', display?.title ?? '');
+		targetText.title = display?.title ?? '';
+		target.append(targetText);
+		card.append(heading, target);
+		if (display?.details) {
+			card.append(element('pre', undefined, display.details));
+		}
+		for (const note of display?.notes ?? []) {
+			card.append(element('p', 'note', note));
+		}
+
+		const error = element('div', 'error');
+		error.setAttribute('role', 'alert');
+		const url = kind === 'web' ? display?.title?.match(/^\S+ (https?:\/\/\S+)$/)?.[1] : undefined;
+		if (url) {
+			const copy = element('button', 'copy', 'Copy');
+			copy.title = 'Copy URL';
+			copy.setAttribute('aria-label', 'Copy request URL');
+			copy.addEventListener('click', async () => {
+				copy.disabled = true;
+				error.textContent = '';
+				try {
+					if (navigator.clipboard?.writeText) {
+						await navigator.clipboard.writeText(url);
+					} else {
+						// Older embedded hosts only expose the user-activated copy command.
+						const text = element('textarea');
+						text.value = url;
+						text.style.position = 'fixed';
+						text.style.opacity = '0';
+						text.setAttribute('aria-label', 'Request URL to copy');
+						card.append(text);
+						try {
+							text.select();
+							if (!document.execCommand('copy')) {
+								throw new Error('Clipboard access is unavailable.');
+							}
+						} finally {
+							text.remove();
+							copy.focus();
+						}
+					}
+					copy.textContent = 'Copied';
+				} catch (failure) {
+					error.textContent = `Couldn't copy the URL: ${failure.message}`;
+				} finally {
+					copy.disabled = false;
+				}
+			});
+			target.append(copy);
+		}
+		const controls = [];
+		const answer = async choice => {
+			controls.forEach(control => control.disabled = true);
+			error.textContent = '';
+			try {
+				await callTool(ANSWER_TOOL, { prompt: id, ...choice }, "Couldn't send your answer.");
+				answered.add(id);
+				card.remove();
+				shownPrompts.delete(id);
+				document.getElementById('morsel-prompts').hidden = shownPrompts.size === 0;
+			} catch (failure) {
+				error.textContent = failure.message;
+				controls.forEach(control => control.disabled = false);
+			}
+		};
+		const button = (label, className, choice) => {
+			const node = element('button', className, label);
+			node.addEventListener('click', () => answer(choice()));
+			controls.push(node);
+			return node;
+		};
+		const actions = element('div', 'actions');
+		actions.append(button('Allow once', 'primary', () => ({ answer: 'once' })), button('Deny', undefined, () => ({ answer: 'deny' })));
+		card.append(actions);
+
+		if (verdict === 'ask-sticky' && scopes?.length > 0) {
+			const origin = scopes.find(scope => scope.key.startsWith('origin:')) ?? scopes[0];
+			const scope = select(scopes.map(each => [each.key, each.label]), origin.key);
+			scope.setAttribute('aria-label', 'What to allow');
+			const known = Boolean(from?.morsel) && from?.stored !== false;
+			const morsel = select([['this', 'this Morsel', !known], ['any', 'any Morsel']], known ? 'this' : 'any');
+			morsel.setAttribute('aria-label', 'Which Morsels');
+			const where = select(WHERE, 'chat');
+			where.setAttribute('aria-label', 'Where');
+			const always = button('Allow Always', 'always', () => ({ answer: 'remember', scope: scope.value, morsel: morsel.value, where: where.value }));
+			const toggle = element('button', 'scope-toggle', '\u25be');
+			toggle.setAttribute('aria-label', 'Choose Allow Always scope');
+			toggle.setAttribute('aria-expanded', 'false');
+			toggle.setAttribute('aria-controls', `scope-${id}`);
+			const split = element('div', 'split');
+			split.append(always, toggle);
+			actions.append(split);
+
+			const updateTitle = () => {
+				const label = scopes.find(each => each.key === scope.value).label;
+				const context = `${morsel.value === 'this' ? 'this Morsel' : 'any Morsel'} \u00b7 ${WHERE.find(([value]) => value === where.value)[1]}`;
+				always.title = `Always allow: ${label} \u00b7 ${context}`;
+			};
+			const panel = element('div', 'scope-panel');
+			panel.id = `scope-${id}`;
+			panel.hidden = true;
+			for (const [label, control] of [['What to allow', scope], ['Which Morsels', morsel], ['Where', where]]) {
+				const field = element('label', 'scope-field');
+				field.append(element('span', undefined, label), control);
+				panel.append(field);
+				control.addEventListener('change', updateTitle);
+			}
+			const closeScope = () => {
+				panel.hidden = true;
+				toggle.setAttribute('aria-expanded', 'false');
+			};
+			toggle.addEventListener('click', () => {
+				panel.hidden = !panel.hidden;
+				toggle.setAttribute('aria-expanded', String(!panel.hidden));
+				if (!panel.hidden) {
+					scope.focus();
+				}
+			});
+			card.addEventListener('keydown', event => {
+				if (event.key === 'Escape' && !panel.hidden) {
+					event.preventDefault();
+					closeScope();
+					toggle.focus();
+				}
+			});
+			card.addEventListener('focusout', event => {
+				if (!card.contains(event.relatedTarget)) {
+					closeScope();
+				}
+			});
+			controls.push(toggle, scope, morsel, where);
+			updateTitle();
+			card.append(panel);
+		} else if (reason) {
+			card.append(element('p', 'note', reason));
+		}
+		card.append(error);
+		return card;
+	}
+
+	// Shows the prompts the current frame's requests wait on. Prompts already shown keep their
+	// card, so choices the user has made stay put.
+	function renderPrompts(prompts) {
+		const box = document.getElementById('morsel-prompts');
+		const latest = new Map(prompts.filter(prompt => typeof prompt?.id === 'string').map(prompt => [prompt.id, prompt]));
+		for (const id of answered) {
+			if (!latest.has(id)) {
+				answered.delete(id);
+			}
+		}
+		for (const [id, card] of shownPrompts) {
+			if (!latest.has(id) || answered.has(id)) {
+				card.remove();
+				shownPrompts.delete(id);
+			}
+		}
+		for (const [id, prompt] of latest) {
+			if (!shownPrompts.has(id) && !answered.has(id)) {
+				const card = promptCard(prompt);
+				shownPrompts.set(id, card);
+				box.append(card);
+			}
+		}
+		box.hidden = shownPrompts.size === 0;
+	}
+
+	// The bar below the Morsel has three tabs: the Morsel itself, the remembered approvals that
+	// apply to it, and a trace of what it has done in this chat. Approvals and Trace show in the
+	// Morsel's place while it keeps running out of sight. The bar is always there, so the page's
+	// height doesn't change when it shows or hides its tabs.
+	const FAILURES = new Set(['blocked', 'failed', 'timed out']);
+	const TABS = [['morsel', 'Morsel'], ['approvals', 'Approvals'], ['trace', 'Trace']];
+	const tabButtons = new Map();
+	let tab = 'morsel';
+	let pageData = { activity: [], approvals: [] };
+	let panelShown = '';
+
+	function buildBar(bar) {
+		for (const [name, label] of TABS) {
+			const button = element('button', undefined, label);
+			button.id = `morsel-tab-${name}`;
+			button.setAttribute('role', 'tab');
+			button.setAttribute('aria-controls', name === 'morsel' ? 'morsel-frame' : 'morsel-panel');
+			button.addEventListener('click', () => selectTab(name));
+			tabButtons.set(name, button);
+			bar.append(button);
+		}
+		const count = element('span', 'count');
+		count.setAttribute('aria-hidden', 'true');
+		tabButtons.get('approvals').append(count);
+		const alert = element('span', 'alert');
+		alert.setAttribute('aria-hidden', 'true');
+		tabButtons.get('trace').append(alert);
+		bar.addEventListener('keydown', event => {
+			const at = TABS.findIndex(([name]) => name === tab);
+			const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: TABS.length - 1 }[event.key];
+			if (to !== undefined) {
+				event.preventDefault();
+				selectTab(TABS[(to + TABS.length) % TABS.length][0], true);
+			}
+		});
+	}
+
+	// The bar shows its tabs only while the Morsel is being used: until a few seconds after the
+	// last sign of the user on this page or in the Morsel's frame, which reports its own (the
+	// pointer moving, a click, a key, a scroll or focus arriving). Any of those shows them
+	// again. They stay while keyboard focus is in the bar and while the Approvals or Trace tab
+	// is showing, checking again every few seconds rather than waiting to be told those have
+	// ended, since a browser doesn't always say when the pointer or focus leaves the page.
+	const BAR_REST_MS = 4_000;
+	let barRestTimer;
+
+	function scheduleBarRest() {
+		clearTimeout(barRestTimer);
+		barRestTimer = setTimeout(restBar, BAR_REST_MS);
+	}
+
+	function wakeBar() {
+		document.getElementById('morsel-bar').classList.remove('resting');
+		scheduleBarRest();
+	}
+
+	function restBar() {
+		const bar = document.getElementById('morsel-bar');
+		if (tab !== 'morsel' || (document.hasFocus() && bar.contains(document.activeElement))) {
+			scheduleBarRest();
+			return;
+		}
+		bar.classList.add('resting');
+	}
+
+	for (const name of ['pointermove', 'pointerdown', 'keydown', 'wheel', 'focusin', 'touchstart']) {
+		document.addEventListener(name, wakeBar, { capture: true, passive: true });
+	}
+
+	function selectTab(name, focus) {
+		tab = name;
+		renderBar();
+		wakeBar();
+		if (focus) {
+			tabButtons.get(name).focus();
+		}
+		// What's on the Approvals and Trace tabs can change elsewhere, so the page watches for
+		// changes while one of them is showing.
+		if (tab !== 'morsel') {
+			watchPage();
+		}
+	}
+
+	function renderBar(activity = pageData.activity, approvals = pageData.approvals) {
+		pageData = { activity: Array.isArray(activity) ? activity : [], approvals: Array.isArray(approvals) ? approvals : [] };
+		const bar = document.getElementById('morsel-bar');
+		if (tabButtons.size === 0) {
+			buildBar(bar);
+		}
+		for (const [name, button] of tabButtons) {
+			button.setAttribute('aria-selected', String(name === tab));
+			button.tabIndex = name === tab ? 0 : -1;
+		}
+		const approvalsTab = tabButtons.get('approvals');
+		const count = approvalsTab.children[0];
+		count.textContent = String(pageData.approvals.length);
+		count.hidden = pageData.approvals.length === 0;
+		approvalsTab.setAttribute('aria-label', `Approvals: ${pageData.approvals.length}`);
+		const latest = pageData.activity.findLast(entry => entry?.kind === 'web');
+		const failed = Boolean(latest && FAILURES.has(latest.status));
+		const traceTab = tabButtons.get('trace');
+		traceTab.children[0].hidden = !failed;
+		traceTab.title = failed ? `The latest request ${latest.status === 'timed out' ? 'timed out' : `was ${latest.status}`}.` : '';
+		traceTab.setAttribute('aria-label', failed ? `Trace: the latest request ${latest.status === 'timed out' ? 'timed out' : `was ${latest.status}`}` : 'Trace');
+		document.getElementById('morsel-main').classList.toggle('viewing-panel', tab !== 'morsel');
+		renderPanel();
+	}
+
+	// Rebuilt only when what it shows changed, so text stays selectable between updates.
+	function renderPanel() {
+		const panel = document.getElementById('morsel-panel');
+		const key = JSON.stringify([tab, tab === 'trace' ? pageData.activity : tab === 'approvals' ? pageData.approvals : null]);
+		if (key === panelShown) {
+			return;
+		}
+		panelShown = key;
+		panel.hidden = tab === 'morsel';
+		panel.setAttribute('aria-labelledby', `morsel-tab-${tab}`);
+		panel.replaceChildren(...tab === 'approvals' ? approvalsView() : tab === 'trace' ? traceView() : []);
+	}
+
+	function approvalsView() {
+		const list = pageData.approvals;
+		if (list.length === 0) {
+			return [element('p', 'empty', 'None. Choose Allow Always when this Morsel asks to send a request, and matching requests go ahead without asking.')];
+		}
+		const items = element('ul', 'approvals');
+		items.append(...list.map(approvalItem));
+		return list.some(approval => !approval.own)
+			? [items, element('p', 'note', 'Approvals for any Morsel are revoked on the Morsel canvas.')]
+			: [items];
+	}
+
+	function approvalItem(approval) {
+		const row = element('li');
+		const text = element('div', 'allows');
+		text.append(element('div', undefined, String(approval.label)), element('div', 'scope', `${approval.own ? 'This Morsel' : 'Any Morsel'} \u00b7 ${approval.where}`));
+		row.append(text);
+		if (approval.own && MORSEL_ID) {
+			const revoke = element('button', undefined, 'Revoke');
+			const error = element('div', 'problem');
+			error.setAttribute('role', 'alert');
+			text.append(error);
+			revoke.addEventListener('click', async () => {
+				revoke.disabled = true;
+				error.textContent = '';
+				try {
+					await callTool(REVOKE_TOOL, { morsel: MORSEL_ID, approval: approval.id }, "Couldn't revoke the approval.");
+					watchPage();
+				} catch (failure) {
+					error.textContent = failure.message;
+					revoke.disabled = false;
+				}
+			});
+			row.append(revoke);
+		}
+		return row;
+	}
+
+	const tones = {
+		ok: 'ok', shown: 'ok', updated: 'ok',
+		blocked: 'bad', failed: 'bad', 'timed out': 'bad',
+		denied: 'warn',
+		checking: 'info', 'waiting for approval': 'info', 'in progress': 'info', showing: 'info', updating: 'info',
+	};
+
+	function pill(status) {
+		return element('span', tones[status] ? `pill tone-${tones[status]}` : 'pill', String(status));
+	}
+
+	function duration(ms) {
+		if (ms < 1000) {
+			return `${ms} ms`;
+		}
+		if (ms < 60_000) {
+			return `${(ms / 1000).toFixed(1)} s`;
+		}
+		return `${Math.floor(ms / 60_000)} min ${Math.round(ms % 60_000 / 1000)} s`;
+	}
+
+	const sentence = text => text.charAt(0).toUpperCase() + text.slice(1);
+
+	function traceItem(entry) {
+		const item = element('li', entry.kind === 'web' ? undefined : 'event');
+		const time = element('time', undefined, new Date(entry.time).toLocaleTimeString());
+		time.dateTime = String(entry.time);
+		if (entry.kind === 'web') {
+			const meta = element('div', 'meta');
+			const facts = [entry.summary, Number.isFinite(entry.ms) && duration(entry.ms)];
+			meta.append(pill(entry.status), ...facts.filter(Boolean).map(text => element('span', undefined, String(text))));
+			item.append(element('div', 'what', String(entry.what ?? '')), time, meta);
+			if (entry.decision) {
+				item.append(element('div', 'decision', sentence(String(entry.decision))));
+			}
+		} else {
+			const approval = entry.kind === 'approval';
+			const done = entry.action ?? 'shown';
+			const shown = element('div', 'shown');
+			shown.append(element('span', undefined, `${approval ? 'Approval' : 'Morsel'} ${done}: `), String((approval ? entry.what : entry.title) ?? ''));
+			item.append(shown, time);
+			if (!approval && entry.status !== done) {
+				const meta = element('div', 'meta');
+				meta.append(pill(entry.status));
+				item.append(meta);
+			}
+		}
+		if (entry.detail) {
+			item.append(element('div', 'problem', String(entry.detail)));
+		}
+		return item;
+	}
+
+	function traceView() {
+		if (pageData.activity.length === 0) {
+			return [element('p', 'empty', 'Nothing in this chat yet.')];
+		}
+		const list = element('ol', 'trace');
+		list.append(...[...pageData.activity].reverse().map(traceItem));
+		return [list];
+	}
+
+	// How many of this page's requests are in flight. While any are, a prompt is showing or the
+	// Approvals or Trace tab is, the page waits for changes to what it shows: the prompts its
+	// current frame's requests wait on, the Morsel's activity and its approvals. It also looks
+	// once whenever a frame starts, a request ends or an approval is revoked.
+	let inFlight = 0;
+	let watching = false;
+	let lookAgain = false;
+	async function watchPage() {
+		lookAgain = true;
+		if (watching) {
+			return;
+		}
+		watching = true;
+		let version;
+		try {
+			while (!refused && (lookAgain || inFlight > 0 || shownPrompts.size > 0 || tab !== 'morsel')) {
+				const asked = caller;
+				const wait = !lookAgain && version !== undefined;
+				lookAgain = false;
+				const began = Date.now();
+				let latest;
+				try {
+					latest = JSON.parse(await callTool(WATCH_TOOL, {
+						caller: asked,
+						...(MORSEL_ID && { morsel: MORSEL_ID }),
+						...(wait && { version, wait: true }),
+					}, "Couldn't check for requests waiting for an answer."));
+				} catch (error) {
+					log('warning', `Couldn't check for requests waiting for an answer: ${error.message}`);
+					await delay(WATCH_RETRY_MS);
+					continue;
+				}
+				if (refused) {
+					break;
+				}
+				// A newer version's frame has its own requests, so ask again about those.
+				if (asked !== caller) {
+					version = undefined;
+					lookAgain = true;
+					continue;
+				}
+				const changed = latest.version !== version;
+				version = latest.version;
+				renderPrompts(Array.isArray(latest.prompts) ? latest.prompts : []);
+				renderBar(latest.activity, latest.approvals);
+				if (wait && !changed && Date.now() - began < WATCH_MIN_MS) {
+					await delay(WATCH_MIN_MS);
+				}
+			}
+		} finally {
+			watching = false;
+		}
+	}
+
+	// The frame gets the theme as a style sheet ahead of the Morsel's own, so it's in place
+	// before the Morsel's scripts run. The host's variables refer to the editor's own
+	// (--vscode-*), which VS Code sets only on this page, so the frame gets resolved values.
+	function frameCss() {
+		const computed = getComputedStyle(document.documentElement);
+		const variables = [...hostVariables]
+			.map(name => [name, computed.getPropertyValue(name).trim()])
+			.filter(([, value]) => value)
+			.map(([name, value]) => `${name}: ${value};`)
+			.join(' ');
+		return `:root { ${variables} color-scheme: ${computed.colorScheme}; }
+html, body { margin: 0; background: transparent; }
+body { color: var(--color-text-primary); font-family: var(--font-sans); font-size: var(--font-text-md-size, 13px); }`;
+	}
+
+	// Theme changes reach this page as new inline styles on its root, from the host context
+	// or from VS Code itself.
+	function followTheme() {
+		new MutationObserver(() => {
+			frame?.contentWindow?.postMessage({ type: 'theme', css: frameCss() }, '*');
+		}).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+	}
+
+	function applyHostContext(context) {
+		const root = document.documentElement;
+		for (const [name, value] of Object.entries(context?.styles?.variables ?? {})) {
+			hostVariables.add(name);
+			if (value) {
+				root.style.setProperty(name, value);
+			}
+		}
+		if (context?.theme) {
+			root.style.colorScheme = context.theme;
+			root.dataset.theme = context.theme;
+		}
+	}
+
+	function reportSize() {
+		let queued = false;
+		let lastWidth = 0;
+		let lastHeight = 0;
+		const measure = () => {
+			if (queued) {
+				return;
+			}
+			queued = true;
+			requestAnimationFrame(() => {
+				queued = false;
+				const root = document.documentElement;
+				const previous = root.style.height;
+				root.style.height = 'max-content';
+				const height = Math.ceil(root.getBoundingClientRect().height);
+				root.style.height = previous;
+				const width = Math.ceil(window.innerWidth);
+				if (width !== lastWidth || height !== lastHeight) {
+					lastWidth = width;
+					lastHeight = height;
+					notify('ui/notifications/size-changed', { width, height });
+				}
+			});
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(document.documentElement);
+		observer.observe(document.body);
+		measure();
+	}
+
+	// Runs one version of the Morsel in a fresh sandboxed frame, replacing the previous
+	// version's frame and everything it was running.
+	function show({ title, html, version }) {
+		if (refused) {
+			return;
+		}
+		document.getElementById('morsel-status')?.remove();
+		document.getElementById('morsel-error')?.remove();
+		if (typeof title === 'string') {
+			document.title = title;
+			morselTitle = title;
+		}
+		if (typeof html !== 'string' || !html.trim()) {
+			showError('This Morsel has no HTML to show.');
+			return;
+		}
+
+		// Scripts go to the end, in order, so they run after the markup is on the page. The
+		// frame's bridge to this page and the theme go first, ahead of the Morsel's own.
+		const parsed = new DOMParser().parseFromString(html, 'text/html');
+		for (const script of [...parsed.querySelectorAll('script')]) {
+			parsed.body.append(script);
+		}
+		const bridge = parsed.createElement('script');
+		bridge.textContent = document.getElementById('morsel-frame-script').textContent;
+		const theme = parsed.createElement('style');
+		theme.dataset.morselTheme = '';
+		theme.textContent = frameCss();
+		parsed.head.prepend(bridge, theme);
+
+		frame?.remove();
+		caller = randomId();
+		frameVersion = Number.isInteger(version) ? version : undefined;
+		snapshots = 0;
+		snapshotWait = undefined;
+		snapshotRequest = undefined;
+		renderPrompts([]);
+		const next = frame = document.createElement('iframe');
+		next.id = 'morsel-frame';
+		next.title = morselTitle ?? 'Morsel';
+		next.setAttribute('sandbox', FRAME_SANDBOX);
+		next.srcdoc = `<!DOCTYPE html>${parsed.documentElement.outerHTML}`;
+		document.getElementById('morsel-main').prepend(next);
+		watchPage();
+	}
+
+	async function latestVersion(id, version, wait) {
+		return JSON.parse(await callTool(VERSION_TOOL, { morsel: id, version, wait }, "Couldn't get the Morsel's latest version."));
+	}
+
+	async function start() {
+		if (started) {
+			return;
+		}
+		started = true;
+		let latest;
+		if (MORSEL_ID) {
+			try {
+				latest = await latestVersion(MORSEL_ID, 0, false);
+			} catch (error) {
+				log('warning', `Couldn't load this Morsel's latest version: ${error.message}`);
+			}
+		}
+		if (typeof latest?.html === 'string') {
+			show(latest);
+			watch(MORSEL_ID, latest.version);
+		} else {
+			document.getElementById('morsel-status')?.remove();
+			showError(MORSEL_ID ? 'This Morsel\'s content isn\'t available any more.' : 'This Morsel has no HTML to show.');
+		}
+	}
+
+	// Waits for newer versions for as long as the page runs, so every copy of the Morsel,
+	// including one pinned in a side view, switches to each update.
+	async function watch(id, version) {
+		while (!refused) {
+			const began = Date.now();
+			try {
+				const latest = await latestVersion(id, version, true);
+				if (typeof latest.html === 'string' && latest.version > version) {
+					version = latest.version;
+					show(latest);
+					continue;
+				}
+			} catch (error) {
+				log('warning', `Couldn't check for a newer version of this Morsel: ${error.message}`);
+				await delay(WATCH_RETRY_MS);
+				continue;
+			}
+			if (Date.now() - began < WATCH_MIN_MS) {
+				await delay(WATCH_MIN_MS);
+			}
+		}
+	}
+
+	window.addEventListener('error', event => reportError(event.message || String(event.error)));
+
+	// A Morsel appears once in its chat, so its show tool can refuse, for example when the
+	// Morsel is already in the chat. The chat host still shows this page, which then says why
+	// instead of running another copy.
+	function refuse(result) {
+		refused = true;
+		frame?.remove();
+		frame = undefined;
+		renderPrompts([]);
+		document.getElementById('morsel-status')?.remove();
+		const text = Array.isArray(result?.content) ? result.content.find(part => part?.type === 'text')?.text : undefined;
+		showError(typeof text === 'string' && text.trim() ? text.trim().split('\n')[0] : 'This Morsel wasn\'t shown here.');
+		document.getElementById('morsel-error')?.classList.add('refused');
+	}
+
+	window.addEventListener('unhandledrejection', event => reportError(event.reason?.message ?? String(event.reason)));
+
+	window.addEventListener('message', event => {
+		// The frame's messages come from its own origin, so VS Code leaves their sender as is.
+		if (event.source && event.source === frame?.contentWindow) {
+			fromFrame(frame, event.data);
+			return;
+		}
+		if (event.source !== window.parent) {
+			return;
+		}
+		const message = event.data;
+		if (!message || message.jsonrpc !== '2.0') {
+			return;
+		}
+
+		if (message.id !== undefined && message.method === undefined) {
+			const waiter = pending.get(message.id);
+			if (waiter) {
+				pending.delete(message.id);
+				if (message.error) {
+					waiter.reject(new Error(message.error.message));
+				} else {
+					waiter.resolve(message.result);
+				}
+			}
+			return;
+		}
+
+		switch (message.method) {
+			case 'ui/notifications/tool-result':
+				if (message.params?.isError === true) {
+					refuse(message.params);
+				}
+				break;
+			case 'ui/notifications/host-context-changed':
+				applyHostContext(message.params);
+				break;
+			case 'tools/list':
+				send({ id: message.id, result: { tools: [STATUS_TOOL] } });
+				break;
+			case 'tools/call':
+				send({ id: message.id, result: { content: [{ type: 'text', text: `Morsel "${document.title}" is running.` }] } });
+				break;
+			default:
+				// Answer host requests that need no action (ping, ui/resource-teardown).
+				if (message.id !== undefined) {
+					send({ id: message.id, result: {} });
+				}
+		}
+	});
+
+	async function connect() {
+		renderBar();
+		try {
+			const result = await request('ui/initialize', {
+				// The chat host names the page's tab, for example when it's pinned in a side
+				// view, after this title.
+				appInfo: { name: 'morsel', title: PAGE_MORSEL?.title || 'Morsel', version: '0.1.0' },
+				appCapabilities: { tools: {} },
+				protocolVersion: PROTOCOL_VERSION,
+			});
+			applyHostContext(result?.hostContext);
+			followTheme();
+			notify('ui/notifications/initialized', {});
+			reportSize();
+			start();
+		} catch (error) {
+			showError(`Couldn't connect to the chat host: ${error.message}`);
+		}
+	}
+
+	if (document.readyState === 'loading') {
+		document.addEventListener('DOMContentLoaded', connect, { once: true });
+	} else {
+		connect();
+	}
+})();
+</script>
+</head>
+<body>
+<div id="morsel-status">Preparing Morsel…</div>
+<div id="morsel-prompts" aria-live="polite" hidden></div>
+<div id="morsel-main"><div id="morsel-panel" role="tabpanel" hidden></div></div>
+<div id="morsel-bar" class="resting" role="tablist" aria-label="Morsel"></div>
+</body>
+</html>

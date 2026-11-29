@@ -1,0 +1,18 @@
+{
+  "name": "morsel",
+  "description": "Live mini-apps (Morsels) rendered inline in VS Code chat",
+  "version": "0.1.1",
+  "author": {
+    "name": "David Ornstein",
+    "url": "https://github.com/dornstein"
+  },
+  "homepage": "https://github.com/dornstein/morsel",
+  "repository": "https://github.com/dornstein/morsel",
+  "keywords": [
+    "mcp-apps",
+    "mini-apps",
+    "canvas",
+    "extensions"
+  ],
+  "extensions": "extensions"
+}
