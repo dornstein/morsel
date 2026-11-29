@@ -13,9 +13,9 @@ npm install
 npm run build
 ```
 
-The [build](scripts/build.mjs) targets Node 20 and writes `dist/morsel`, bundling runtime dependencies but leaving the host-provided Copilot SDK external. Dependencies are listed in [package.json](package.json); npm uses your configured registry.
+The [build](scripts/build.mjs) targets Node 20 and writes `dist/morsel`, bundling runtime dependencies but leaving the host-provided Copilot SDK external. It also writes the same files as a Copilot plugin to `dist/plugin`. Dependencies are listed in [package.json](package.json); npm uses your configured registry.
 
-Run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. See [host requirements](docs/users.md#set-up).
+Run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. If you installed the Morsel plugin, uninstall it first (`copilot plugin uninstall morsel`) so only one copy loads. See [host requirements](docs/users.md#set-up).
 
 ## Source map
 
@@ -41,6 +41,10 @@ npm run build
 
 For UI changes, check affected layouts, themes, keyboard access, errors, and pinned updates in the host. A standalone page does not verify sandboxing or approvals.
 
+## Distribution
+
+[Distributing Morsel](docs/distribution.md) covers packaging, supported hosts, and the routes for getting Morsel to people inside and outside Microsoft. Releases go out with `npm run release`; only it updates the committed `plugin/` folder and the version in the marketplace catalog, `.github/plugin/marketplace.json`.
+
 ## Design rules
 
 - Keep the extension generic; app-specific code and libraries belong in each app's self-contained HTML.
@@ -52,7 +56,7 @@ For UI changes, check affected layouts, themes, keyboard access, errors, and pin
 
 ## Skill loading limitation
 
-The build copies the authoring skill into `dist/morsel/skills`. Current runtimes reject extension-provided `joinSession({ skills: { directories } })`, so do not reintroduce that startup-breaking option. The skill must currently be installed where Copilot looks for skills.
+The build copies the authoring skill into `dist/morsel/skills`. Current runtimes reject extension-provided `joinSession({ skills: { directories } })`, so do not reintroduce that startup-breaking option. Installing the plugin installs the skill; with a development copy, the skill must be installed where Copilot looks for skills.
 
 ## Brand icon
 

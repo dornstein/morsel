@@ -1,0 +1,14 @@
+{
+  "name": "morsel",
+  "owner": {
+    "name": "David Ornstein"
+  },
+  "plugins": [
+    {
+      "name": "morsel",
+      "description": "Live mini-apps (Morsels) rendered inline in VS Code chat",
+      "version": "0.1.0",
+      "source": "./plugin"
+    }
+  ]
+}

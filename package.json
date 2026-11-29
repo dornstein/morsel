@@ -5,7 +5,8 @@
   "main": "src/server.js",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "install-extension": "node scripts/build.mjs --install"
+    "install-extension": "node scripts/build.mjs --install",
+    "release": "node scripts/release.mjs"
   },
   "type": "module",
   "private": true,
