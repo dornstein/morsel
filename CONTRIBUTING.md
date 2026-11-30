@@ -15,11 +15,11 @@ npm run build
 
 The [build](scripts/build.mjs) targets Node 20 and writes `dist/morsel`, bundling runtime dependencies but leaving the host-provided Copilot SDK external. It also writes the same files as a Copilot plugin to `dist/plugin`. Dependencies are listed in [package.json](package.json); npm uses your configured registry.
 
-Run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. If you installed the Morsel plugin, uninstall it first (`copilot plugin uninstall morsel`) so only one copy loads. See [host requirements](docs/users.md#set-up).
+For local development, run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. Uninstall any packaged copy first so only one copy loads. For the GitHub marketplace install, use `copilot plugin uninstall morsel@morsel`. See [host support](docs/distribution.md#hosts).
 
 ## Source map
 
-- Runtime and tools: [extension.mjs](extension/extension.mjs), [server.js](src/server.js).
+- Runtime and tools: [extension.mjs](extension/extension.mjs), and [server.js](src/server.js), the MCP server it serves over HTTP.
 - UI: [shell.html](src/shell.html) for mini-apps; [canvas.html](extension/canvas.html) for the shared collection and Help.
 - State: [morsels.mjs](extension/morsels.mjs), [history.mjs](extension/history.mjs), [workspaces.mjs](extension/workspaces.mjs), [files.mjs](extension/files.mjs).
 - Requests: [requests.mjs](extension/requests.mjs), [grants.mjs](extension/grants.mjs), [web.mjs](extension/web.mjs).
@@ -35,15 +35,23 @@ node --test extension/morsels.test.mjs extension/history.test.mjs
 For all existing tests:
 
 ```sh
-node --test extension/*.test.mjs src/*.test.mjs
+npm test
 npm run build
 ```
+
+When you change how the extension registers or serves its MCP server, or a host updates its Copilot runtime, check Morsel in each Copilot host installed on this computer (VS Code, VS Code Insiders and the GitHub Copilot app):
+
+```sh
+npm run test:hosts
+```
+
+It builds Morsel, starts each host's own runtime the way the host does, with Morsel in temporary folders, and checks that a chat gets Morsel's tools, can create and show a Morsel, and can load its page. The chat is set up like a busy one: one MCP server is slow, so the chat's servers are still starting when Morsel joins. The last check reports what Morsel did to keep its server in the chat and fails if it couldn't. It doesn't call a model.
 
 For UI changes, check affected layouts, themes, keyboard access, errors, and pinned updates in the host. A standalone page does not verify sandboxing or approvals.
 
 ## Distribution
 
-[Distributing Morsel](docs/distribution.md) covers packaging, supported hosts, and the routes for getting Morsel to people inside and outside Microsoft. Releases go out with `npm run release`; only it updates the committed `plugin/` folder and the version in the marketplace catalog, `.github/plugin/marketplace.json`.
+[Distributing Morsel](docs/distribution.md) explains how maintainers release the plugin. The committed `plugin/` folder and the version in `.github/plugin/marketplace.json` are release output; don't edit them when making source changes.
 
 ## Design rules
 

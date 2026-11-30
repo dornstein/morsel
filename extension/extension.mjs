@@ -1,14 +1,14 @@
 // Morsel Copilot extension. The Copilot runtime starts one copy of this file for each chat.
-// It adds the Morsel MCP server to the chat, gives each Morsel an ID, stores each Morsel's
+// It serves the Morsel MCP server (src/server.js) to the chat over HTTP on this computer, gives
+// each Morsel an ID, stores each Morsel's
 // latest version and its own approvals, sends the web requests Morsels ask for when the request
 // manager allows them, and keeps this chat's activity. It tells each Morsel page what to show
 // (its requests waiting for an answer, its activity and its approvals) and takes the user's
 // answers, and provides the Morsel canvas: the Morsels used in this chat's workspace, approvals
 // for any Morsel, and a help page.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
-import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,16 +16,16 @@ import { createCanvas, joinSession } from '@github/copilot-sdk/extension';
 import { GrantStore } from './grants.mjs';
 import { MorselHistory } from './history.mjs';
 import { MorselStore, isMorselId, newMorselId, otherChat, shownInChat } from './morsels.mjs';
-import { listenWhenFree, pipeName } from './pipe.mjs';
 import { RequestManager } from './requests.mjs';
 import { classifyWeb, sendWeb } from './web.mjs';
 import { NO_WORKSPACE, workspaceOf } from './workspaces.mjs';
+import { startMorselServer } from '../src/server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SERVER_NAME = 'morsel';
 // Shared by every chat: the remembered approvals, each Morsel's latest version, and the Morsels
-// list of every workspace.
-const DATA_FOLDER = path.join(os.homedir(), '.copilot', 'morsel');
+// list of every workspace. Tests set MORSEL_DATA_FOLDER to keep their own.
+const DATA_FOLDER = process.env.MORSEL_DATA_FOLDER || path.join(os.homedir(), '.copilot', 'morsel');
 const FETCH_TIMEOUT_MS = 60_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_REDIRECTS = 10;
@@ -236,73 +236,38 @@ async function morselFetch({ url, method, headers, body, from, caller }, signal)
 	}
 }
 
-// The Morsel server sends each request on a new connection as one JSON line and reads one
-// JSON line back. It closes the connection early to cancel. The pipe is named after the chat
-// (pipe.mjs); the host sets SESSION_ID for each extension it starts.
-await mkdir(DATA_FOLDER, { recursive: true });
-const pipe = pipeName(process.env.SESSION_ID || randomUUID(), DATA_FOLDER);
-
-const broker = net.createServer(socket => {
-	let request = '';
-	let handled = false;
-	const cancel = new AbortController();
-	socket.setEncoding('utf8');
-	socket.on('error', () => {});
-	socket.on('close', () => cancel.abort());
-	socket.on('data', async chunk => {
-		request += chunk;
-		const newline = request.indexOf('\n');
-		if (handled || newline < 0) {
-			return;
+// Answers the Morsel server's tools (src/server.js) for this chat. `signal` aborts when the tool
+// call is cancelled.
+async function answer(message, signal) {
+	const operations = { info: ({ morsel }) => stored(morsel).then(brief), create, restore, show, update, clone, read, list: listMorsels };
+	if (Object.hasOwn(operations, message.op)) {
+		return operations[message.op](message);
+	} else if (message.op === 'version') {
+		return morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal });
+	} else if (message.op === 'fetch') {
+		return morselFetch(message, signal);
+	} else if (message.op === 'watch') {
+		const page = { caller: String(message.caller), morsel: typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined };
+		const version = typeof message.version === 'string' ? message.version : undefined;
+		return requests.watch(page, version, { wait: message.wait === true, signal });
+	} else if (message.op === 'answer') {
+		await requests.answer(String(message.prompt), message);
+		return {};
+	} else if (message.op === 'revoke') {
+		if (typeof message.morsel !== 'string' || !message.morsel) {
+			throw new Error('Only a Morsel\'s own approvals can be revoked from the Morsel.');
 		}
-		handled = true;
-		let reply;
-		try {
-			const message = JSON.parse(request.slice(0, newline));
-			const operations = { info: ({ morsel }) => stored(morsel).then(brief), create, restore, show, update, clone, read, list: listMorsels };
-			if (Object.hasOwn(operations, message.op)) {
-				reply = { result: await operations[message.op](message) };
-			} else if (message.op === 'version') {
-				reply = { result: await morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal: cancel.signal }) };
-			} else if (message.op === 'fetch') {
-				reply = { result: await morselFetch(message, cancel.signal) };
-			} else if (message.op === 'watch') {
-				const page = { caller: String(message.caller), morsel: typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined };
-				const version = typeof message.version === 'string' ? message.version : undefined;
-				reply = { result: await requests.watch(page, version, { wait: message.wait === true, signal: cancel.signal }) };
-			} else if (message.op === 'answer') {
-				await requests.answer(String(message.prompt), message);
-				reply = { result: {} };
-			} else if (message.op === 'revoke') {
-				if (typeof message.morsel !== 'string' || !message.morsel) {
-					throw new Error('Only a Morsel\'s own approvals can be revoked from the Morsel.');
-				}
-				await requests.revoke(String(message.approval), message.morsel);
-				reply = { result: {} };
-			} else if (message.op === 'activity') {
-				const morsel = typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined;
-				reply = { result: { entries: requests.activity(morsel) } };
-			} else if (message.op === 'thumbnail') {
-				const image = Buffer.from(String(message.image), 'base64');
-				reply = { result: { kept: await morsels.saveThumbnail(message.morsel, message.version, image) } };
-			} else {
-				throw new Error(`Unknown request: ${message.op}`);
-			}
-		} catch (error) {
-			reply = { error: error.message };
-		}
-		if (!socket.destroyed) {
-			socket.end(JSON.stringify(reply) + '\n');
-		}
-	});
-});
-// Not awaited: while another copy of this extension holds the chat's pipe, this copy still joins
-// the chat, and takes the pipe over when that copy exits.
-listenWhenFree(broker, pipe).catch(error => {
-	console.error(`Morsel couldn't listen on ${pipe}: ${error.message}`);
-	process.exit(1);
-});
-
+		await requests.revoke(String(message.approval), message.morsel);
+		return {};
+	} else if (message.op === 'activity') {
+		const morsel = typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined;
+		return { entries: requests.activity(morsel) };
+	} else if (message.op === 'thumbnail') {
+		const image = Buffer.from(String(message.image), 'base64');
+		return { kept: await morsels.saveThumbnail(message.morsel, message.version, image) };
+	}
+	throw new Error(`Unknown request: ${message.op}`);
+}
 // The Morsels shown in this chat, newest first: those in the chat's history when first asked,
 // and those shown since. Rewinding the chat drops the turns it removes.
 let chatHistory;
@@ -481,25 +446,64 @@ const canvas = createCanvas({
 	},
 });
 
-const joined = joinSession({
-	canvases: [canvas],
-	// Older SDKs (VS Code Stable 1.146) only read `mcpServers` and silently ignore
-	// `mcp: { servers }`; newer SDKs still accept `mcpServers` and convert it.
-	mcpServers: {
-		[SERVER_NAME]: {
-			type: 'stdio',
-			// The extension runs on the editor's own runtime (Electron as Node), which also
-			// runs the bundled server, so users don't need Node installed.
-			command: process.execPath,
-			args: [path.join(here, 'server.mjs')],
-			env: { ELECTRON_RUN_AS_NODE: '1', MORSEL_PIPE: pipe },
-			tools: ['*'],
-		},
-	},
-});
+// The Morsel MCP server runs in this extension, on a free port on this computer. The chat's
+// runtime connects to it over HTTP with a secret token.
+const mcp = await startMorselServer({ ask: answer, onerror: error => console.error('[morsel]', error) });
+
+const joined = joinSession({ canvases: [canvas] });
 
 const session = await joined;
 requests.chat = session.sessionId;
+
+// The extension adds its server to the chat after it has joined, and keeps it there: the GitHub
+// Copilot app leaves a server added while the chat's servers are still starting unstarted, and later
+// replaces the chat's servers with its own list. So the extension checks its server when it joins,
+// whenever the chat loads its servers (before each turn), and whenever its server changes. It adds
+// the server if the chat doesn't have it, and restarts it if it hasn't started or has failed. It
+// tries a few times at most without seeing the server connected, so it can't loop, and a check
+// that gets no answer doesn't hold up the next.
+const serverConfig = { type: 'http', url: mcp.url, headers: mcp.headers, tools: ['*'] };
+const MAX_TRIES = 5;
+const CHECK_MS = 30_000;
+let tries = 0;
+let keeping = Promise.resolve();
+async function checkServer(reason) {
+	const { servers = [] } = await session.rpc.mcp.listConfigured();
+	const entry = servers.find(server => server.name === SERVER_NAME);
+	const status = entry?.live?.status;
+	if (status === 'connected') {
+		tries = 0;
+		return;
+	}
+	if ((entry && status !== 'not_configured' && status !== 'failed') || tries >= MAX_TRIES) {
+		return;
+	}
+	tries++;
+	if (entry) {
+		await session.rpc.mcp.restartServer({ serverName: SERVER_NAME, config: serverConfig });
+	} else {
+		await session.rpc.mcp.startServer({ serverName: SERVER_NAME, config: serverConfig });
+	}
+	console.error(`[morsel] ${entry ? 'Replaced' : 'Added'} the Morsel server (${reason}; it was ${status ?? 'missing'}).`);
+}
+function keepServer(reason) {
+	keeping = keeping.then(() => {
+		let timer;
+		const timeout = new Promise((resolve, reject) => {
+			timer = setTimeout(() => reject(new Error(`no answer in ${CHECK_MS / 1000} seconds`)), CHECK_MS);
+		});
+		return Promise.race([checkServer(reason), timeout]).finally(() => clearTimeout(timer));
+	}).catch(error => console.error(`[morsel] Couldn't keep the Morsel server in the chat (${reason}):`, error));
+}
+keepServer('joined');
+session.on('session.mcp_servers_loaded', () => keepServer('servers loaded'));
+for (const event of ['session.mcp_server_removed', 'session.mcp_server_status_changed']) {
+	session.on(event, ({ data }) => {
+		if (data.serverName === SERVER_NAME) {
+			keepServer(event);
+		}
+	});
+}
 
 // Each Morsel's activity records when the model shows or updates it: the status while the tool
 // runs, then the action it did. Each Morsel has its own show tool, named after its ID.

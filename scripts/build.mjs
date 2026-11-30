@@ -23,11 +23,7 @@ const options = {
 };
 await build({
 	...options,
-	entryPoints: [path.join(root, 'src', 'server.js')],
-	outfile: path.join(out, 'server.mjs'),
-});
-await build({
-	...options,
+	// The extension serves the Morsel MCP server (src/server.js) itself, so it's the only bundle.
 	entryPoints: [path.join(root, 'extension', 'extension.mjs')],
 	outfile: path.join(out, 'extension.mjs'),
 	// The Copilot runtime provides the SDK to the extensions it starts.

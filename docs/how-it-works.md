@@ -4,7 +4,7 @@
 
 ## Runtime architecture
 
-Each chat runs an [extension instance](../extension/extension.mjs), which owns storage access, request approvals, activity, and the canvas server. It starts the [MCP server](../src/server.js) with the editor's runtime and communicates over a local pipe (`MORSEL_PIPE`). The pipe is named after the chat, so the server reaches whichever copy of the extension is running for it; some hosts start two copies of a plugin for one chat, or restart extensions without restarting the server. The Copilot host supplies the SDK.
+Each chat runs an [extension instance](../extension/extension.mjs), which owns storage access, request approvals, activity, and the canvas server. It also serves the [MCP server](../src/server.js) to the chat over HTTP on a free local port. Only the chat's runtime gets the server's secret token, and the server accepts only requests addressed to this computer. The extension adds the server to the chat after it joins. It checks the server again whenever the chat loads its servers or the server changes, and adds it back or restarts it if the host lost it or it hasn't started. The Copilot host supplies the SDK.
 
 The host displays an MCP App [shell](../src/shell.html). The shell loads the mini-app into a second sandboxed frame without `allow-same-origin`. The app cannot reach the shell, host, other apps, or browser storage.
 
@@ -16,7 +16,7 @@ A bootstrap script relays requests, link clicks, height, theme, activity, and pi
 | --- | --- |
 | Create | `create_morsel({ title, html })` stores version 1 and adds `show_morsel_<ID>`. Storage failure fails creation. |
 | Show | The model calls that tool, linked to `ui://morsel/<ID>`. A Morsel appears once in its owning chat. |
-| Restore | `create_morsel({ morsel: ID })` restores the show tool after the server restarts. |
+| Restore | `create_morsel({ morsel: ID })` restores the show tool after the extension restarts. |
 | Update | `update_morsel` accepts replacement HTML or ordered `{ find, replace }` edits; each find must match exactly once. |
 | Clone | `create_morsel({ clone: ID })` creates an independent copy owned by the current chat, then the model shows it. |
 
@@ -24,7 +24,7 @@ Only the owning chat can show, read, or update a Morsel. Each Morsel records its
 
 Updates preserve identity and approvals but replace the running frame, resetting app state. A shell watches for versions through `morsel_version`; updates arrive immediately in the same chat and within about 50 seconds elsewhere. Update the existing app rather than showing it again.
 
-Created and restored show tools last until server restart. Successful show calls in chat history determine whether an app is already shown; rewinding past one permits another show. Creation, show, and update tools are marked read-only; web access uses separate approvals.
+Created and restored show tools last until the extension restarts. Successful show calls in chat history determine whether an app is already shown; rewinding past one permits another show. Creation, show, and update tools are marked read-only; web access uses separate approvals.
 
 ## Workspaces
 
@@ -44,7 +44,7 @@ The extension reads the chat's folder with the experimental `session.rpc.workspa
 ```text
 app: morsel.fetch
   -> shell: page-only fetch tool
-  -> MCP server: local pipe
+  -> MCP server in the extension: local HTTP
   -> extension: classify, approve, send
   -> app: Response or rejection
 ```

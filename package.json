@@ -5,6 +5,8 @@
   "main": "src/server.js",
   "scripts": {
     "build": "node scripts/build.mjs",
+    "test": "node --test extension/*.test.mjs src/*.test.mjs",
+    "test:hosts": "node scripts/build.mjs && node scripts/test-hosts.mjs",
     "install-extension": "node scripts/build.mjs --install",
     "release": "node scripts/release.mjs"
   },
@@ -12,11 +14,13 @@
   "private": true,
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@modelcontextprotocol/node": "^2.1.2",
     "@modelcontextprotocol/server": "^2.4.0",
     "tldts": "^7.5.5",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
     "esbuild": "^0.25.12"
   }
 }

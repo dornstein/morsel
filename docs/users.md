@@ -4,24 +4,38 @@
 
 ## Set up
 
-Use VS Code's Agents window with a Copilot runtime supporting extensions and MCP Apps. Keep `chat.mcp.apps.enabled` on (the default). These host features are experimental.
+Use the **Copilot** harness in VS Code's Chat view or Agents window. Agent plugins (`chat.plugins.enabled`) and MCP Apps (`chat.mcp.apps.enabled`) must be enabled; both are on by default. See [host support](distribution.md#hosts).
 
-With Node.js and npm available, run from the repository root:
+The plugin includes the extension and the Morsel authoring skill; you don't need to clone the repository or build anything.
+
+### Install from GitHub
+
+Open the install link for [VS Code](https://vscode.dev/redirect?url=vscode%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Ddornstein%252Fmorsel%26plugin%3Dmorsel%26harness%3Dcopilot) or [VS Code Insiders](https://vscode.dev/redirect?url=vscode-insiders%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Ddornstein%252Fmorsel%26plugin%3Dmorsel%26harness%3Dcopilot) and choose **Install**.
+
+Or, with Copilot CLI installed, run:
 
 ```sh
-npm install
-npm run install-extension
+copilot plugin marketplace add dornstein/morsel
+copilot plugin install morsel@morsel
 ```
 
-Start a new chat or reload extensions. The installed folder, `~/.copilot/extensions/morsel`, is self-contained and can be copied to another machine without Node.js, npm, or a VSIX.
+Once the marketplace has been added, you can also find Morsel under **Customize > Browse** in VS Code.
 
-Current runtimes do not automatically load extension-contributed skills. Install the [Morsel authoring skill](../extension/skills/morsel/SKILL.md) where Copilot looks for skills to load its guidance.
+### Install from Agency
+
+If you use Agency, search its plugin catalog for **Morsel** and install it for Copilot. If it isn't listed for you, use the GitHub marketplace instead.
+
+After installing, start a new chat with **Copilot** selected as the session target.
+
+### Update
+
+For a GitHub marketplace install, choose **Check for and Apply Updates** in VS Code or run `copilot plugin update morsel@morsel`. If you installed through Agency, manage the plugin there.
 
 ## Create, change, and reuse
 
 Ask **"Show a countdown timer counting down from 100."** Use it in chat or pin it in a side view. To change it, ask in the same chat: **"Add a pause button."** Copilot updates it in place; other chats must clone it.
 
-Open **Add Tab > Canvas > Morsel**, or ask Copilot to open the Morsel canvas:
+Ask Copilot to open the Morsel canvas, or use **Add Tab > Canvas > Morsel** in the Agents window:
 
 - Choose the clone button (a chat bubble with a plus) on a card to clone it into this chat. Clicking or double-clicking elsewhere on the card does not clone it. Changes to the copy do not affect the original.
 - Choose the star to keep it. **Recent** shows up to 16 other Morsels.
@@ -57,7 +71,7 @@ Trace does not record request or response bodies and clears when extensions rest
 
 ## Troubleshoot
 
-- **Nothing appears:** check `chat.mcp.apps.enabled`, reload extensions or start a new chat, then ask Copilot to create and show the app.
+- **Nothing appears:** check that Morsel is installed for Copilot and that `chat.plugins.enabled` and `chat.mcp.apps.enabled` are on. Start a new Copilot chat, then ask it to create and show the app.
 - **A request fails:** inspect **Trace** or ask Copilot to inspect the activity.
 - **Already shown:** ask to update the existing app, not show another copy.
 

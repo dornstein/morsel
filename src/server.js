@@ -1,9 +1,13 @@
+// The Morsel MCP server: the tools the model calls to create, show and change Morsels, the tools
+// Morsel pages call, and each Morsel's page. The Morsel extension serves it for its chat over
+// HTTP on this computer (startMorselServer) and answers each tool through `ask`.
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
-import { serveStdio } from '@modelcontextprotocol/server/stdio';
+import http from 'node:http';
+import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node';
+import { McpServer, ResourceTemplate, createMcpHandler } from '@modelcontextprotocol/server';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
-import { connectWhenListening } from '../extension/pipe.mjs';
 
 // Each Morsel has its own page, with its ID and title built in. The chat host names the page's
 // tab, for example when it's pinned in a side view, after the title the page gives.
@@ -46,19 +50,31 @@ function morselPage(id, title) {
 	return shellHtml.replace(PAGE_MORSEL, () => page);
 }
 
-function createServer() {
+// One server instance, for one HTTP request. `showTools` holds the chat's show_morsel_<ID> tools,
+// by Morsel ID with their titles, and `toolsChanged` tells the client when they change.
+function createServer({ ask, showTools, toolsChanged }) {
 	const server = new McpServer({ name: 'morsel', version: '0.1.0' });
 
-	// The show_morsel_<ID> tools added in this chat. They last as long as this server does.
-	const showTools = new Map();
+	for (const [id, title] of showTools) {
+		registerShowTool(id, title);
+	}
 
-	function addShowTool(id, title) {
-		const existing = showTools.get(id);
-		if (existing) {
-			renameShowTool(id, title);
-			return;
+	// Adds a Morsel's show tool for this chat, or renames it.
+	async function setShowTool(id, title, ctx) {
+		if (showTools.get(id) !== title) {
+			showTools.set(id, title);
+			await toolsChanged(ctx);
 		}
-		showTools.set(id, registerAppTool(
+	}
+
+	async function renameShowTool(id, title, ctx) {
+		if (showTools.has(id)) {
+			await setShowTool(id, title, ctx);
+		}
+	}
+
+	function registerShowTool(id, title) {
+		registerAppTool(
 			server,
 			`${SHOW_PREFIX}${id}`,
 			{
@@ -70,22 +86,15 @@ function createServer() {
 				annotations: { readOnlyHint: true, openWorldHint: false },
 				_meta: { ui: { resourceUri: `ui://morsel/${id}`, visibility: ['model'] } },
 			},
-			async () => {
+			async (_, ctx) => {
 				try {
-					const shown = await askExtension({ op: 'show', morsel: id });
+					const shown = await ask({ op: 'show', morsel: id }, ctx.mcpReq.signal);
 					return { content: [{ type: 'text', text: `The "${shown.title}" Morsel (ID ${shown.id}) is now showing in the chat, at version ${shown.version}.` }] };
 				} catch (error) {
 					return failed(error.message);
 				}
 			},
-		));
-	}
-
-	function renameShowTool(id, title) {
-		const tool = showTools.get(id);
-		if (tool && tool.title !== title) {
-			tool.update({ title, description: showDescription(id, title) });
-		}
+		);
 	}
 
 	registerAppTool(
@@ -104,7 +113,7 @@ function createServer() {
 			annotations: { readOnlyHint: true, openWorldHint: false },
 			_meta: { ui: { visibility: ['model'] } },
 		},
-		async ({ title, html, morsel, clone }) => {
+		async ({ title, html, morsel, clone }, ctx) => {
 			const given = [morsel, clone, title ?? html].filter(each => each !== undefined).length;
 			if (given !== 1) {
 				return failed('Pass one of: title and html, for a new Morsel; morsel, to add back the tool that shows one of this chat\'s Morsels; or clone, to copy a Morsel into this chat. To change a Morsel, use update_morsel.');
@@ -114,12 +123,13 @@ function createServer() {
 			}
 			let created;
 			try {
-				created = await askExtension(
-					morsel !== undefined ? { op: 'restore', morsel } : clone !== undefined ? { op: 'clone', morsel: clone } : { op: 'create', title, html });
+				created = await ask(
+					morsel !== undefined ? { op: 'restore', morsel } : clone !== undefined ? { op: 'clone', morsel: clone } : { op: 'create', title, html },
+					ctx.mcpReq.signal);
 			} catch (error) {
 				return failed(error.message);
 			}
-			addShowTool(created.id, created.title);
+			await setShowTool(created.id, created.title, ctx);
 			const tool = `${SHOW_PREFIX}${created.id}`;
 			let text;
 			if (morsel !== undefined) {
@@ -155,8 +165,8 @@ function createServer() {
 		},
 		async (change, ctx) => {
 			try {
-				const { id, title, version } = await askExtension({ op: 'update', ...change }, ctx.mcpReq.signal);
-				renameShowTool(id, title);
+				const { id, title, version } = await ask({ op: 'update', ...change }, ctx.mcpReq.signal);
+				await renameShowTool(id, title, ctx);
 				return { content: [{ type: 'text', text: `The "${title}" Morsel (ID ${id}) is now at version ${version}. Wherever it's running, it has restarted with this version.` }] };
 			} catch (error) {
 				return failed(error.message);
@@ -176,7 +186,7 @@ function createServer() {
 		},
 		async ({ morsel }, ctx) => {
 			try {
-				const { id, title, version, html } = await askExtension({ op: 'read', morsel }, ctx.mcpReq.signal);
+				const { id, title, version, html } = await ask({ op: 'read', morsel }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: `The "${title}" Morsel (ID ${id}) is at version ${version}. Its HTML follows.\n\n${html}` }] };
 			} catch (error) {
 				return failed(error.message);
@@ -196,7 +206,7 @@ function createServer() {
 		},
 		async (_, ctx) => {
 			try {
-				const listed = await askExtension({ op: 'list' }, ctx.mcpReq.signal);
+				const listed = await ask({ op: 'list' }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: JSON.stringify(listed) }] };
 			} catch (error) {
 				return failed(error.message);
@@ -221,7 +231,7 @@ function createServer() {
 		},
 		async ({ morsel, version, wait }, ctx) => {
 			try {
-				const latest = await askExtension({ op: 'version', morsel, version, wait: wait === true }, ctx.mcpReq.signal);
+				const latest = await ask({ op: 'version', morsel, version, wait: wait === true }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: JSON.stringify(latest) }] };
 			} catch (error) {
 				return failed(error.message);
@@ -253,7 +263,7 @@ function createServer() {
 		},
 		async (request, ctx) => {
 			try {
-				const response = await askExtension({ op: 'fetch', ...request }, ctx.mcpReq.signal);
+				const response = await ask({ op: 'fetch', ...request }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: JSON.stringify(response) }] };
 			} catch (error) {
 				return failed(error.message);
@@ -281,7 +291,7 @@ function createServer() {
 		},
 		async ({ caller, morsel, version, wait }, ctx) => {
 			try {
-				const latest = await askExtension({ op: 'watch', caller, morsel, version, wait: wait === true }, ctx.mcpReq.signal);
+				const latest = await ask({ op: 'watch', caller, morsel, version, wait: wait === true }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: JSON.stringify(latest) }] };
 			} catch (error) {
 				return failed(error.message);
@@ -306,7 +316,7 @@ function createServer() {
 		},
 		async (choice, ctx) => {
 			try {
-				await askExtension({ op: 'answer', ...choice }, ctx.mcpReq.signal);
+				await ask({ op: 'answer', ...choice }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: 'Answered.' }] };
 			} catch (error) {
 				return failed(error.message);
@@ -328,7 +338,7 @@ function createServer() {
 		},
 		async ({ morsel, approval }, ctx) => {
 			try {
-				await askExtension({ op: 'revoke', morsel, approval }, ctx.mcpReq.signal);
+				await ask({ op: 'revoke', morsel, approval }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: 'Revoked.' }] };
 			} catch (error) {
 				return failed(error.message);
@@ -353,7 +363,7 @@ function createServer() {
 		},
 		async ({ morsel, version, image }, ctx) => {
 			try {
-				const { kept } = await askExtension({ op: 'thumbnail', morsel, version, image }, ctx.mcpReq.signal);
+				const { kept } = await ask({ op: 'thumbnail', morsel, version, image }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: kept ? 'Saved.' : 'Not saved: the Morsel has a newer version.' }] };
 			} catch (error) {
 				return failed(error.message);
@@ -377,7 +387,7 @@ function createServer() {
 		},
 		async ({ morsel }, ctx) => {
 			try {
-				const { entries } = await askExtension({ op: 'activity', morsel }, ctx.mcpReq.signal);
+				const { entries } = await ask({ op: 'activity', morsel }, ctx.mcpReq.signal);
 				return { content: [{ type: 'text', text: JSON.stringify(entries) }] };
 			} catch (error) {
 				return failed(error.message);
@@ -392,11 +402,11 @@ function createServer() {
 		'Morsel page',
 		new ResourceTemplate(MORSEL_URI, { list: undefined }),
 		{ description: 'Page that shows one Morsel, by its ID.' },
-		async (uri, { morsel }) => {
+		async (uri, { morsel }, ctx) => {
 			const id = String(morsel);
 			let title = 'Morsel';
 			try {
-				({ title } = await askExtension({ op: 'info', morsel: id }));
+				({ title } = await ask({ op: 'info', morsel: id }, ctx.mcpReq.signal));
 			} catch (error) {
 				// The page still loads the Morsel by its ID, or says it isn't available.
 				console.error(`[morsel] Couldn't get the title of Morsel ${id}:`, error.message);
@@ -412,48 +422,54 @@ function failed(text) {
 	return { isError: true, content: [{ type: 'text', text }] };
 }
 
-// The Morsel extension starts this server for one chat and passes the chat's pipe, which whichever
-// copy of the extension is running for the chat listens on (pipe.mjs). Each request is one JSON
-// line sent on a new connection, answered by one JSON line. Closing the connection early cancels
-// the request.
-async function askExtension(request, signal) {
-	const pipe = process.env.MORSEL_PIPE;
-	if (!pipe) {
-		throw new Error("Morsels need the Morsel extension, which didn't start this server.");
-	}
-	let socket;
-	try {
-		socket = await connectWhenListening(pipe, { signal });
-	} catch (error) {
-		throw new Error(signal?.aborted ? 'The request was cancelled.' : `Couldn't reach the Morsel extension: ${error.message}`);
-	}
-	return new Promise((resolve, reject) => {
-		let reply = '';
-		const onAbort = () => {
-			socket.destroy();
-			reject(new Error('The request was cancelled.'));
-		};
-		signal?.addEventListener('abort', onAbort, { once: true });
-		socket.setEncoding('utf8');
-		socket.on('data', chunk => reply += chunk);
-		socket.on('error', error => reject(new Error(`Couldn't reach the Morsel extension: ${error.message}`)));
-		socket.on('end', () => {
-			signal?.removeEventListener('abort', onAbort);
-			try {
-				const { result, error } = JSON.parse(reply);
-				if (error) {
-					reject(new Error(error));
-				} else {
-					resolve(result);
-				}
-			} catch {
-				reject(new Error('The Morsel extension sent a reply that could not be read.'));
-			}
-		});
-		socket.write(JSON.stringify(request) + '\n');
+// Serves the server on a free port on this computer, for the extension of one chat. `ask` answers
+// each tool with the extension's state: ask(request, signal) resolves with a result or rejects with
+// an Error whose message the tool returns. Every HTTP request gets a new server instance
+// (createMcpHandler), so the chat's show tools are kept here.
+//
+// Only a client with the returned headers can use the server: their secret token keeps out other
+// programs and other people on this computer, and the Host check keeps out web pages that point
+// their own name at this address.
+export async function startMorselServer({ ask, onerror = () => {} }) {
+	const showTools = new Map();
+	let handler;
+	const toolsChanged = async ctx => {
+		handler.notify.toolsChanged();
+		// Clients of the 2025 protocol have no stream for changes, so the request that changed the
+		// tools also carries the notice.
+		await ctx?.mcpReq.notify({ method: 'notifications/tools/list_changed' }).catch(() => {});
+	};
+	handler = createMcpHandler(() => createServer({ ask, showTools, toolsChanged }), { onerror });
+	const serve = toNodeHandler(handler, { onerror });
+	const checkHost = localhostHostValidation();
+	const token = randomBytes(32).toString('base64url');
+	const expected = Buffer.from(`Bearer ${token}`);
+	const server = http.createServer((request, response) => {
+		if (!checkHost(request, response)) {
+			return;
+		}
+		const given = Buffer.from(request.headers.authorization ?? '');
+		if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
+			response.writeHead(401, { 'Content-Type': 'text/plain' }).end('Unauthorized');
+			return;
+		}
+		if (request.url?.split('?')[0] !== '/mcp') {
+			response.writeHead(404).end();
+			return;
+		}
+		serve(request, response).catch(onerror);
 	});
+	await new Promise((resolve, reject) => {
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', resolve);
+	});
+	return {
+		url: `http://127.0.0.1:${server.address().port}/mcp`,
+		headers: { Authorization: `Bearer ${token}` },
+		close: async () => {
+			await handler.close();
+			server.closeAllConnections();
+			await new Promise(resolve => server.close(resolve));
+		},
+	};
 }
-
-serveStdio(createServer, {
-	onerror: error => console.error('[morsel]', error),
-});
