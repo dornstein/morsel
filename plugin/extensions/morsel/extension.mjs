@@ -2264,17 +2264,17 @@ var canvas = createCanvas({
 });
 var joined = joinSession({
   canvases: [canvas],
-  mcp: {
-    servers: {
-      [SERVER_NAME]: {
-        type: "stdio",
-        // The extension runs on the editor's own runtime (Electron as Node), which also
-        // runs the bundled server, so users don't need Node installed.
-        command: process.execPath,
-        args: [path5.join(here, "server.mjs")],
-        env: { ELECTRON_RUN_AS_NODE: "1", MORSEL_PIPE: pipe },
-        tools: ["*"]
-      }
+  // Older SDKs (VS Code Stable 1.146) only read `mcpServers` and silently ignore
+  // `mcp: { servers }`; newer SDKs still accept `mcpServers` and convert it.
+  mcpServers: {
+    [SERVER_NAME]: {
+      type: "stdio",
+      // The extension runs on the editor's own runtime (Electron as Node), which also
+      // runs the bundled server, so users don't need Node installed.
+      command: process.execPath,
+      args: [path5.join(here, "server.mjs")],
+      env: { ELECTRON_RUN_AS_NODE: "1", MORSEL_PIPE: pipe },
+      tools: ["*"]
     }
   }
 });
