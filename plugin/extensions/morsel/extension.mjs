@@ -889,11 +889,11 @@ var require_cjs = __commonJS({
 
 // extension/extension.mjs
 import { randomUUID as randomUUID5 } from "node:crypto";
-import { readFile as readFile5 } from "node:fs/promises";
+import { mkdir as mkdir5, readFile as readFile5 } from "node:fs/promises";
 import http2 from "node:http";
-import net2 from "node:net";
+import net3 from "node:net";
 import os2 from "node:os";
-import path5 from "node:path";
+import path6 from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCanvas, joinSession } from "@github/copilot-sdk/extension";
 
@@ -1387,6 +1387,50 @@ function trim(entries, workspace) {
   return sorted(entries).filter((entry) => entry.workspace !== workspace || entry.kept || recent++ < RECENT_LIMIT);
 }
 
+// extension/pipe.mjs
+import { rm as rm5 } from "node:fs/promises";
+import net from "node:net";
+import path4 from "node:path";
+var RETRY_MS = 250;
+var delay2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function pipeName(chat, folder) {
+  const name = `morsel-${String(chat).replace(/[^\w-]/g, "")}`;
+  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path4.join(folder, `${name}.sock`);
+}
+async function listenWhenFree(server, pipe2, { retryMs = RETRY_MS } = {}) {
+  for (; ; ) {
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(pipe2, () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      return;
+    } catch (error) {
+      if (error.code !== "EADDRINUSE") {
+        throw error;
+      }
+    }
+    if (process.platform !== "win32" && await refused(pipe2)) {
+      await rm5(pipe2, { force: true });
+    } else {
+      await delay2(retryMs);
+    }
+  }
+}
+function refused(pipe2) {
+  return new Promise((resolve) => {
+    const socket = net.connect(pipe2);
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once("error", (error) => resolve(error.code === "ECONNREFUSED"));
+  });
+}
+
 // extension/requests.mjs
 import { createHash, randomUUID as randomUUID4 } from "node:crypto";
 var MORSEL_LOG_LIMIT = 50;
@@ -1703,10 +1747,10 @@ var import_tldts = __toESM(require_cjs(), 1);
 import dns from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import net from "node:net";
+import net2 from "node:net";
 import zlib from "node:zlib";
 var USER_AGENT = "Morsel/0.1 (VS Code chat mini-app)";
-var PRIVATE_ADDRESSES = new net.BlockList();
+var PRIVATE_ADDRESSES = new net2.BlockList();
 for (const range of ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"]) {
   const [prefix, bits] = range.split("/");
   PRIVATE_ADDRESSES.addSubnet(prefix, Number(bits), "ipv4");
@@ -1751,8 +1795,8 @@ async function classifyWeb({ method, url, headers, body, redirectedFrom }) {
   }
   const host = target.hostname.replace(/^\[(.*)\]$/, "$1");
   let addresses;
-  if (net.isIP(host)) {
-    addresses = [{ address: host, family: net.isIP(host) }];
+  if (net2.isIP(host)) {
+    addresses = [{ address: host, family: net2.isIP(host) }];
   } else {
     try {
       addresses = await dns.lookup(host, { all: true });
@@ -1830,23 +1874,23 @@ function sendWeb({ method, headers, body }, { url, addresses }, signal, timeoutM
 // extension/workspaces.mjs
 import { readFile as readFile4, realpath, stat as stat3 } from "node:fs/promises";
 import os from "node:os";
-import path4 from "node:path";
+import path5 from "node:path";
 var NO_WORKSPACE = "none";
 async function workspaceOf(folder, { home = os.homedir() } = {}) {
-  const cwd = path4.resolve(withoutLongPathPrefix(String(folder)));
-  if (isWithin(cwd, path4.join(home, ".copilot", "chats"))) {
+  const cwd = path5.resolve(withoutLongPathPrefix(String(folder)));
+  if (isWithin(cwd, path5.join(home, ".copilot", "chats"))) {
     return { key: NO_WORKSPACE, label: "No workspace" };
   }
   const common = await gitCommonDir(cwd);
   if (common) {
-    return { key: `git:${keyOf(common)}`, label: await asOnDisk(path4.basename(common) === ".git" ? path4.dirname(common) : common) };
+    return { key: `git:${keyOf(common)}`, label: await asOnDisk(path5.basename(common) === ".git" ? path5.dirname(common) : common) };
   }
   return { key: `folder:${keyOf(cwd)}`, label: await asOnDisk(cwd) };
 }
 var asOnDisk = (folder) => realpath(folder).catch(() => folder);
 async function gitCommonDir(cwd) {
-  for (let dir = cwd; ; dir = path4.dirname(dir)) {
-    const dotGit = path4.join(dir, ".git");
+  for (let dir = cwd; ; dir = path5.dirname(dir)) {
+    const dotGit = path5.join(dir, ".git");
     const info = await stat3(dotGit).catch(() => void 0);
     if (info?.isDirectory()) {
       return sharedFolder(dotGit);
@@ -1854,23 +1898,23 @@ async function gitCommonDir(cwd) {
     if (info?.isFile()) {
       const linked = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile4(dotGit, "utf8").catch(() => ""))?.[1];
       if (linked) {
-        return sharedFolder(path4.resolve(dir, withoutLongPathPrefix(linked)));
+        return sharedFolder(path5.resolve(dir, withoutLongPathPrefix(linked)));
       }
     }
-    if (path4.dirname(dir) === dir) {
+    if (path5.dirname(dir) === dir) {
       return void 0;
     }
   }
 }
 async function sharedFolder(gitDir) {
-  const common = (await readFile4(path4.join(gitDir, "commondir"), "utf8").catch(() => "")).trim();
-  return common ? path4.resolve(gitDir, common) : gitDir;
+  const common = (await readFile4(path5.join(gitDir, "commondir"), "utf8").catch(() => "")).trim();
+  return common ? path5.resolve(gitDir, common) : gitDir;
 }
 function withoutLongPathPrefix(folder) {
   return folder.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
 }
 function keyOf(folder) {
-  const key = path4.resolve(folder).replace(/\\/g, "/").replace(/\/+$/, "");
+  const key = path5.resolve(folder).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? key.toLowerCase() : key;
 }
 function isWithin(folder, parent) {
@@ -1878,16 +1922,16 @@ function isWithin(folder, parent) {
 }
 
 // extension/extension.mjs
-var here = path5.dirname(fileURLToPath(import.meta.url));
+var here = path6.dirname(fileURLToPath(import.meta.url));
 var SERVER_NAME = "morsel";
-var DATA_FOLDER = path5.join(os2.homedir(), ".copilot", "morsel");
+var DATA_FOLDER = path6.join(os2.homedir(), ".copilot", "morsel");
 var FETCH_TIMEOUT_MS = 6e4;
 var APPROVAL_TIMEOUT_MS = 12e4;
 var MAX_REDIRECTS = 10;
 var REDIRECT_STATUSES = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
 var grants = new GrantStore(DATA_FOLDER);
-var morsels = new MorselStore(path5.join(DATA_FOLDER, "morsels"));
-var morselList = new MorselHistory(path5.join(DATA_FOLDER, "history.json"));
+var morsels = new MorselStore(path6.join(DATA_FOLDER, "morsels"));
+var morselList = new MorselHistory(path6.join(DATA_FOLDER, "history.json"));
 var workspaceCache;
 function currentWorkspace() {
   workspaceCache ??= (async () => {
@@ -2049,8 +2093,9 @@ async function morselFetch({ url, method, headers, body, from, caller }, signal)
     request = redirected(current, response.status, location);
   }
 }
-var pipe = process.platform === "win32" ? `\\\\.\\pipe\\morsel-${randomUUID5()}` : path5.join(os2.tmpdir(), `morsel-${randomUUID5()}.sock`);
-var broker = net2.createServer((socket) => {
+await mkdir5(DATA_FOLDER, { recursive: true });
+var pipe = pipeName(process.env.SESSION_ID || randomUUID5(), DATA_FOLDER);
+var broker = net3.createServer((socket) => {
   let request = "";
   let handled = false;
   const cancel = new AbortController();
@@ -2105,9 +2150,9 @@ var broker = net2.createServer((socket) => {
     }
   });
 });
-await new Promise((resolve, reject) => {
-  broker.once("error", reject);
-  broker.listen(pipe, resolve);
+listenWhenFree(broker, pipe).catch((error) => {
+  console.error(`Morsel couldn't listen on ${pipe}: ${error.message}`);
+  process.exit(1);
 });
 var chatHistory;
 var shownSince = /* @__PURE__ */ new Map();
@@ -2201,7 +2246,7 @@ function startPage() {
       try {
         if (route === "") {
           response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-          response.end(await readFile5(path5.join(here, "canvas.html")));
+          response.end(await readFile5(path6.join(here, "canvas.html")));
         } else if (route === "state.json") {
           const [workspace, state, cards] = await Promise.all([
             currentWorkspace(),
@@ -2272,7 +2317,7 @@ var joined = joinSession({
       // The extension runs on the editor's own runtime (Electron as Node), which also
       // runs the bundled server, so users don't need Node installed.
       command: process.execPath,
-      args: [path5.join(here, "server.mjs")],
+      args: [path6.join(here, "server.mjs")],
       env: { ELECTRON_RUN_AS_NODE: "1", MORSEL_PIPE: pipe },
       tools: ["*"]
     }

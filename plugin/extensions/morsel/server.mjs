@@ -6,7 +6,6 @@ var __export = (target, all) => {
 
 // src/server.js
 import { readFile } from "node:fs/promises";
-import net from "node:net";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-vYduTEsO.mjs
 var __create = Object.create;
@@ -35354,6 +35353,47 @@ function G(B, Q, F, V, q) {
   return B.registerResource(Q, F, { mimeType: L, ...V }, q);
 }
 
+// extension/pipe.mjs
+import net from "node:net";
+var RETRY_MS = 250;
+var CONNECT_WAIT_MS = 1e4;
+var WAITING = /* @__PURE__ */ new Set(["ENOENT", "ECONNREFUSED"]);
+function connectWhenListening(pipe2, { waitMs = CONNECT_WAIT_MS, retryMs = RETRY_MS, signal } = {}) {
+  const end = Date.now() + waitMs;
+  return new Promise((resolve, reject) => {
+    let timer;
+    let socket;
+    const onAbort = () => {
+      clearTimeout(timer);
+      socket?.destroy();
+      reject(signal.reason ?? new Error("Aborted"));
+    };
+    const attempt = () => {
+      socket = net.connect(pipe2);
+      const onError = (error62) => {
+        if (WAITING.has(error62.code) && Date.now() + retryMs < end && !signal?.aborted) {
+          timer = setTimeout(attempt, retryMs);
+        } else {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error62);
+        }
+      };
+      socket.once("error", onError);
+      socket.once("connect", () => {
+        signal?.removeEventListener("abort", onAbort);
+        socket.off("error", onError);
+        resolve(socket);
+      });
+    };
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    attempt();
+  });
+}
+
 // src/server.js
 var MORSEL_URI = "ui://morsel/{morsel}";
 var SHOW_PREFIX = "show_morsel_";
@@ -35721,21 +35761,25 @@ ${html}` }] };
 function failed(text) {
   return { isError: true, content: [{ type: "text", text }] };
 }
-function askExtension(request, signal) {
+async function askExtension(request, signal) {
   const pipe2 = process.env.MORSEL_PIPE;
   if (!pipe2) {
-    return Promise.reject(new Error("Morsels need the Morsel extension, which didn't start this server."));
+    throw new Error("Morsels need the Morsel extension, which didn't start this server.");
+  }
+  let socket;
+  try {
+    socket = await connectWhenListening(pipe2, { signal });
+  } catch (error62) {
+    throw new Error(signal?.aborted ? "The request was cancelled." : `Couldn't reach the Morsel extension: ${error62.message}`);
   }
   return new Promise((resolve, reject) => {
     let reply = "";
-    const socket = net.connect(pipe2);
     const onAbort = () => {
       socket.destroy();
       reject(new Error("The request was cancelled."));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     socket.setEncoding("utf8");
-    socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"));
     socket.on("data", (chunk) => reply += chunk);
     socket.on("error", (error62) => reject(new Error(`Couldn't reach the Morsel extension: ${error62.message}`)));
     socket.on("end", () => {
@@ -35751,6 +35795,7 @@ function askExtension(request, signal) {
         reject(new Error("The Morsel extension sent a reply that could not be read."));
       }
     });
+    socket.write(JSON.stringify(request) + "\n");
   });
 }
 serveStdio(createServer, {
