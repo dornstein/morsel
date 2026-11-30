@@ -6,7 +6,7 @@
 // answers, and provides the Morsel canvas: the Morsels used in this chat's workspace, approvals
 // for any Morsel, and a help page.
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import { createCanvas, joinSession } from '@github/copilot-sdk/extension';
 import { GrantStore } from './grants.mjs';
 import { MorselHistory } from './history.mjs';
 import { MorselStore, isMorselId, newMorselId, otherChat, shownInChat } from './morsels.mjs';
+import { listenWhenFree, pipeName } from './pipe.mjs';
 import { RequestManager } from './requests.mjs';
 import { classifyWeb, sendWeb } from './web.mjs';
 import { NO_WORKSPACE, workspaceOf } from './workspaces.mjs';
@@ -236,10 +237,10 @@ async function morselFetch({ url, method, headers, body, from, caller }, signal)
 }
 
 // The Morsel server sends each request on a new connection as one JSON line and reads one
-// JSON line back. It closes the connection early to cancel.
-const pipe = process.platform === 'win32'
-	? `\\\\.\\pipe\\morsel-${randomUUID()}`
-	: path.join(os.tmpdir(), `morsel-${randomUUID()}.sock`);
+// JSON line back. It closes the connection early to cancel. The pipe is named after the chat
+// (pipe.mjs); the host sets SESSION_ID for each extension it starts.
+await mkdir(DATA_FOLDER, { recursive: true });
+const pipe = pipeName(process.env.SESSION_ID || randomUUID(), DATA_FOLDER);
 
 const broker = net.createServer(socket => {
 	let request = '';
@@ -295,9 +296,11 @@ const broker = net.createServer(socket => {
 		}
 	});
 });
-await new Promise((resolve, reject) => {
-	broker.once('error', reject);
-	broker.listen(pipe, resolve);
+// Not awaited: while another copy of this extension holds the chat's pipe, this copy still joins
+// the chat, and takes the pipe over when that copy exits.
+listenWhenFree(broker, pipe).catch(error => {
+	console.error(`Morsel couldn't listen on ${pipe}: ${error.message}`);
+	process.exit(1);
 });
 
 // The Morsels shown in this chat, newest first: those in the chat's history when first asked,

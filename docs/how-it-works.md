@@ -4,7 +4,7 @@
 
 ## Runtime architecture
 
-Each chat runs an [extension instance](../extension/extension.mjs), which owns storage access, request approvals, activity, and the canvas server. It starts the [MCP server](../src/server.js) with the editor's runtime and communicates over a local pipe (`MORSEL_PIPE`). The Copilot host supplies the SDK.
+Each chat runs an [extension instance](../extension/extension.mjs), which owns storage access, request approvals, activity, and the canvas server. It starts the [MCP server](../src/server.js) with the editor's runtime and communicates over a local pipe (`MORSEL_PIPE`). The pipe is named after the chat, so the server reaches whichever copy of the extension is running for it; some hosts start two copies of a plugin for one chat, or restart extensions without restarting the server. The Copilot host supplies the SDK.
 
 The host displays an MCP App [shell](../src/shell.html). The shell loads the mini-app into a second sandboxed frame without `allow-same-origin`. The app cannot reach the shell, host, other apps, or browser storage.
 

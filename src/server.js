@@ -1,9 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import net from 'node:net';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
+import { connectWhenListening } from '../extension/pipe.mjs';
 
 // Each Morsel has its own page, with its ID and title built in. The chat host names the page's
 // tab, for example when it's pinned in a side view, after the title the page gives.
@@ -412,24 +412,29 @@ function failed(text) {
 	return { isError: true, content: [{ type: 'text', text }] };
 }
 
-// The Morsel extension starts this server for one chat and passes the pipe it listens on.
-// Each request is one JSON line sent on a new connection, answered by one JSON line. Closing
-// the connection early cancels the request.
-function askExtension(request, signal) {
+// The Morsel extension starts this server for one chat and passes the chat's pipe, which whichever
+// copy of the extension is running for the chat listens on (pipe.mjs). Each request is one JSON
+// line sent on a new connection, answered by one JSON line. Closing the connection early cancels
+// the request.
+async function askExtension(request, signal) {
 	const pipe = process.env.MORSEL_PIPE;
 	if (!pipe) {
-		return Promise.reject(new Error("Morsels need the Morsel extension, which didn't start this server."));
+		throw new Error("Morsels need the Morsel extension, which didn't start this server.");
+	}
+	let socket;
+	try {
+		socket = await connectWhenListening(pipe, { signal });
+	} catch (error) {
+		throw new Error(signal?.aborted ? 'The request was cancelled.' : `Couldn't reach the Morsel extension: ${error.message}`);
 	}
 	return new Promise((resolve, reject) => {
 		let reply = '';
-		const socket = net.connect(pipe);
 		const onAbort = () => {
 			socket.destroy();
 			reject(new Error('The request was cancelled.'));
 		};
 		signal?.addEventListener('abort', onAbort, { once: true });
 		socket.setEncoding('utf8');
-		socket.on('connect', () => socket.write(JSON.stringify(request) + '\n'));
 		socket.on('data', chunk => reply += chunk);
 		socket.on('error', error => reject(new Error(`Couldn't reach the Morsel extension: ${error.message}`)));
 		socket.on('end', () => {
@@ -445,6 +450,7 @@ function askExtension(request, signal) {
 				reject(new Error('The Morsel extension sent a reply that could not be read.'));
 			}
 		});
+		socket.write(JSON.stringify(request) + '\n');
 	});
 }
 
