@@ -1,5 +1,3 @@
-// Extension: morsel
-// Live mini-apps (Morsels) rendered inline in VS Code chat
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -39590,7 +39588,7 @@ async function startMorselServer({ ask, onerror = () => {
 
 // extension/extension.mjs
 var here = path5.dirname(fileURLToPath(import.meta.url));
-var BUILD = JSON.parse('{"version":"0.1.5","commit":"0b62a87","changes":false,"release":true}');
+var BUILD = JSON.parse('{"version":"0.1.6","commit":"8d6dad3","changes":false,"release":true}');
 var SERVER_NAME = "morsel";
 var DATA_FOLDER = process.env.MORSEL_DATA_FOLDER || path5.join(os2.homedir(), ".copilot", "morsel");
 var FETCH_TIMEOUT_MS = 6e4;

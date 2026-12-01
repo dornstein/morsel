@@ -41,6 +41,8 @@ A Morsel belongs to the chat that created it; only that chat can show, update, o
 
 The Morsel runs in a sandboxed browser frame with its own origin. It cannot reach the parent page, chat host, or other Morsels, read or write local files, or use Node.js APIs.
 
+Web workers are unavailable: the host's content policy blocks worker scripts, including `blob:` and `data:` URLs. Run all code on the page.
+
 Keep state in variables. Browser storage (`localStorage`, `sessionStorage`, IndexedDB, cookies) is unavailable. The app restarts from its initial state when updated or when its chat is reopened, and older apps can restart when scrolled back into view. Do not promise persistence or uninterrupted background execution.
 
 Do not add app-specific libraries, services, or logic to the Morsel extension itself. Each app must carry its own code and assets.
@@ -63,7 +65,7 @@ Use `await morsel.fetch(url, options)`, not native `fetch`, XMLHttpRequest, WebS
 A Morsel has no runtime package installer. Browser-compatible packages can be built into its inline script before calling `create_morsel`.
 
 1. Prefer existing dependencies and build tools. If additional packages are needed, use a dedicated build workspace rather than changing the Morsel extension's dependencies. Follow the host's package-install permissions and configured registry.
-2. Check that the chosen packages work in the browser and in the sandbox. Packages requiring Node.js, native binaries, filesystem access, browser storage, or external workers/assets are unsuitable unless the needed functionality has a compatible self-contained build.
+2. Check that the chosen packages work in the browser and in the sandbox. Packages requiring Node.js, native binaries, filesystem access, browser storage, web workers, or external assets are unsuitable unless the needed functionality has a compatible self-contained build.
 3. Write an entry script importing only what the app uses. Bundle it with a tool such as esbuild, using `bundle: true`, `platform: 'browser'`, and `format: 'iife'`. Produce one script, without code splitting, external imports, or runtime CDN dependencies.
 4. Embed the generated script in an inline `<script>` tag. Ensure literal closing script tags inside strings or comments cannot terminate the HTML script element; use the bundler's HTML-safe output and inspect it.
 5. Inline any required CSS and compatible assets. Preserve required license and attribution notices; with esbuild, `legalComments: 'inline'` keeps recognized legal comments in the script rather than a separate file.

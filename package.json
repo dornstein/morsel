@@ -1,6 +1,6 @@
 {
   "name": "morsel",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Live mini-apps (Morsels) rendered inline in VS Code chat",
   "main": "src/server.js",
   "scripts": {
