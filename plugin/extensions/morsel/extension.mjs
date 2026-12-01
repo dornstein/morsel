@@ -39590,6 +39590,7 @@ async function startMorselServer({ ask, onerror = () => {
 
 // extension/extension.mjs
 var here = path5.dirname(fileURLToPath(import.meta.url));
+var BUILD = JSON.parse('{"version":"0.1.5","commit":"0b62a87","changes":false,"release":true}');
 var SERVER_NAME = "morsel";
 var DATA_FOLDER = process.env.MORSEL_DATA_FOLDER || path5.join(os2.homedir(), ".copilot", "morsel");
 var FETCH_TIMEOUT_MS = 6e4;
@@ -39890,7 +39891,7 @@ function startPage() {
             listCards().then((list) => ({ morsels: list }), (error62) => ({ morsels: [], morselsError: `Couldn't list the Morsels: ${error62.message}` }))
           ]);
           response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-          response.end(JSON.stringify({ ...state, ...cards, workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE } }));
+          response.end(JSON.stringify({ ...state, ...cards, workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE }, build: { ...BUILD, folder: here } }));
         } else if (parts.length === 2 && parts[0] === "thumbnails" && (await morselList.list(await workspaceKey())).some((entry) => entry.morsel === parts[1])) {
           const picture = await morsels.thumbnail(parts[1]);
           if (!picture) {
