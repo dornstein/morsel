@@ -15,7 +15,7 @@ npm run build
 
 The [build](scripts/build.mjs) targets Node 20 and writes `dist/morsel`, bundling runtime dependencies but leaving the host-provided Copilot SDK external. It also writes the same files as a Copilot plugin to `dist/plugin`. Dependencies are listed in [package.json](package.json); npm uses your configured registry.
 
-For local development, run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. Uninstall any packaged copy first so only one copy loads. For the GitHub marketplace install, use `copilot plugin uninstall morsel@morsel`. See [host support](docs/distribution.md#hosts).
+For local development, run `npm run install-extension` to rebuild and replace `~/.copilot/extensions/morsel`, then reload extensions or start a new chat. The canvas marks any build the release script didn't make as **Dev build**, and **Help** › **About** shows its version, commit and folder. Uninstall any packaged copy first so only one copy loads. For the GitHub marketplace install, use `copilot plugin uninstall morsel@morsel`. See [host support](docs/distribution.md#hosts).
 
 ## Source map
 

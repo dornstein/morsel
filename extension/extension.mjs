@@ -22,6 +22,9 @@ import { NO_WORKSPACE, workspaceOf } from './workspaces.mjs';
 import { startMorselServer } from '../src/server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// Set by the build (scripts/build.mjs): the version, the commit it was built from, whether the
+// working tree had other changes, and whether the release script built it.
+const BUILD = JSON.parse(MORSEL_BUILD);
 const SERVER_NAME = 'morsel';
 // Shared by every chat: the remembered approvals, each Morsel's latest version, and the Morsels
 // list of every workspace. Tests set MORSEL_DATA_FOLDER to keep their own.
@@ -391,7 +394,7 @@ function startPage() {
 						listCards().then(list => ({ morsels: list }), error => ({ morsels: [], morselsError: `Couldn't list the Morsels: ${error.message}` })),
 					]);
 					response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-					response.end(JSON.stringify({ ...state, ...cards, workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE } }));
+					response.end(JSON.stringify({ ...state, ...cards, workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE }, build: { ...BUILD, folder: here } }));
 				} else if (parts.length === 2 && parts[0] === 'thumbnails' && (await morselList.list(await workspaceKey())).some(entry => entry.morsel === parts[1])) {
 					const picture = await morsels.thumbnail(parts[1]);
 					if (!picture) {

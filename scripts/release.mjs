@@ -94,7 +94,7 @@ async function releaseToGitHub() {
 	const current = (await readJson('package.json')).version;
 	const version = nextVersion(current, versionArg);
 	if (!dryRun) await setVersion(version);
-	execFileSync(process.execPath, ['scripts/build.mjs'], { cwd: root, stdio: 'inherit' });
+	execFileSync(process.execPath, ['scripts/build.mjs', '--release'], { cwd: root, stdio: 'inherit' });
 	if (dryRun) {
 		console.log(`Would release ${version}, commit the build to plugin/ and push main.`);
 		return { version, folder: builtPlugin, commit: run('git', ['rev-parse', 'HEAD']) };

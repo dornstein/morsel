@@ -1,6 +1,8 @@
 // Builds the Morsel Copilot extension into dist/morsel, and the same files as an installable
 // Copilot plugin into dist/plugin. With --install, also copies dist/morsel to
-// ~/.copilot/extensions/morsel, where the Copilot runtime finds it.
+// ~/.copilot/extensions/morsel, where the Copilot runtime finds it. The release script passes
+// --release; the canvas marks every other build as a dev build.
+import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { cp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -11,6 +13,23 @@ const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const out = path.join(root, 'dist', 'morsel');
 const pluginOut = path.join(root, 'dist', 'plugin');
 const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+const release = process.argv.includes('--release');
+
+function git(...args) {
+	try {
+		return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+	} catch {
+		return undefined;
+	}
+}
+// The canvas shows what the extension was built from. The release script builds after changing
+// only the version, so a release build doesn't count those changes.
+const buildInfo = {
+	version: pkg.version,
+	commit: git('rev-parse', '--short', 'HEAD'),
+	changes: !release && Boolean(git('status', '--porcelain')),
+	release,
+};
 
 await rm(out, { recursive: true, force: true });
 await rm(pluginOut, { recursive: true, force: true });
@@ -28,6 +47,7 @@ await build({
 	outfile: path.join(out, 'extension.mjs'),
 	// The Copilot runtime provides the SDK to the extensions it starts.
 	external: ['@github/copilot-sdk', '@github/copilot-sdk/*'],
+	define: { MORSEL_BUILD: JSON.stringify(JSON.stringify(buildInfo)) },
 	// Agency's catalog shows the extension's name and description from these first lines.
 	banner: { js: `// Extension: morsel\n// ${pkg.description}` },
 });
