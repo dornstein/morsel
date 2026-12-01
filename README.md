@@ -33,6 +33,9 @@ A Morsel turns what your agent knows into something you can see and use, right w
 ### Try these
 
 - **Watch CI without leaving the chat.** "Show the latest GitHub Actions runs for microsoft/vscode with their status, and refresh every 2 minutes." Swap in your own repository. Morsels' web requests carry no sign-in, so this works for public repositories.
+
+  ![A VS Code chat prompt above the live CI panel it created: Code OSS is in progress, Component Fixtures succeeded, and the next refresh is counting down.](docs/assets/live-ci-chat.png)
+
 - **Know whether it's you or GitHub.** "Show GitHub's current status and any active incidents, refreshing every 5 minutes." Pin it to a side view, and when Copilot or Actions misbehaves, check it at a glance.
 - **Explore what the agent just produced.** After a test run: "Chart the test timings from that run, slowest first, and let me filter by file." The agent already has the data; the Morsel makes it explorable.
 - **Build a tool for the problem at hand.** "Make a regex tester preloaded with the log lines from the failing test." A throwaway tool shaped to exactly what you're debugging.
