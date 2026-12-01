@@ -9,7 +9,7 @@ Small, live apps inside Copilot chat. Ask **"Show a countdown timer counting dow
 
 ## Install
 
-Install the Morsel plugin [from GitHub](docs/users.md#install-from-github), then start a chat with the **Copilot** harness in VS Code.
+Install the Morsel plugin [from GitHub](docs/users.md#install-from-github), then start a chat with the **Copilot** harness in VS Code or the GitHub Copilot app.
 
 ## Documentation
 
