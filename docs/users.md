@@ -12,6 +12,8 @@ The plugin includes the extension and the Morsel authoring skill; you don't need
 
 Open the install link for [VS Code](https://vscode.dev/redirect?url=vscode%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Ddornstein%252Fmorsel%26plugin%3Dmorsel%26harness%3Dcopilot) or [VS Code Insiders](https://vscode.dev/redirect?url=vscode-insiders%3A%2F%2Fchat-plugin%2Finstall%3Fsource%3Ddornstein%252Fmorsel%26plugin%3Dmorsel%26harness%3Dcopilot) and choose **Install**.
 
+For the GitHub Copilot app, open [Add the Morsel marketplace](https://github.com/copilot/app/launch?open=ghapp%3A%2F%2Fplugins%2Fmarketplace%2Fadd%3Fsource%3Ddornstein%252Fmorsel) and confirm, then open [Install Morsel](https://github.com/copilot/app/launch?open=ghapp%3A%2F%2Fplugins%2Finstall%3Fsource%3Dmorsel%2540morsel) and confirm. Each link opens the app's **Customize** page with the form filled in.
+
 Or, with Copilot CLI installed, run:
 
 ```sh
