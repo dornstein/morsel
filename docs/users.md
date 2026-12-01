@@ -4,7 +4,7 @@
 
 ## Set up
 
-Use the **Copilot** harness in VS Code's Chat view or Agents window. Agent plugins (`chat.plugins.enabled`) and MCP Apps (`chat.mcp.apps.enabled`) must be enabled; both are on by default. See [host support](distribution.md#hosts).
+Use the **Copilot** harness in VS Code's Chat view or Agents window, or the GitHub Copilot app. In VS Code, agent plugins (`chat.plugins.enabled`) and MCP Apps (`chat.mcp.apps.enabled`) must be enabled; both are on by default. In the GitHub Copilot app, turn on **MCP Apps** in the app's settings. See [host support](distribution.md#hosts).
 
 The plugin includes the extension and the Morsel authoring skill; you don't need to clone the repository or build anything.
 
@@ -23,15 +23,11 @@ copilot plugin install morsel@morsel
 
 Once the marketplace has been added, you can also find Morsel under **Customize > Browse** in VS Code.
 
-### Install from Agency
-
-If you use Agency, search its plugin catalog for **Morsel** and install it for Copilot. If it isn't listed for you, use the GitHub marketplace instead.
-
 After installing, start a new chat with **Copilot** selected as the session target.
 
 ### Update
 
-For a GitHub marketplace install, choose **Check for and Apply Updates** in VS Code or run `copilot plugin update morsel@morsel`. If you installed through Agency, manage the plugin there.
+Choose **Check for and Apply Updates** in VS Code or run `copilot plugin update morsel@morsel`.
 
 ## Create, change, and reuse
 
@@ -73,7 +69,7 @@ Trace does not record request or response bodies and clears when extensions rest
 
 ## Troubleshoot
 
-- **Nothing appears:** check that Morsel is installed for Copilot and that `chat.plugins.enabled` and `chat.mcp.apps.enabled` are on. Start a new Copilot chat, then ask it to create and show the app.
+- **Nothing appears:** check that Morsel is installed for Copilot and that MCP Apps is on: in VS Code, `chat.plugins.enabled` and `chat.mcp.apps.enabled`; in the GitHub Copilot app, **MCP Apps** in its settings. Start a new Copilot chat, then ask it to create and show the app.
 - **A request fails:** inspect **Trace** or ask Copilot to inspect the activity.
 - **Already shown:** ask to update the existing app, not show another copy.
 

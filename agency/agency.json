@@ -1,8 +1,0 @@
-{
-  "pluginId": "261f3271-f350-486b-9e2c-0a95d32df52e",
-  "engines": ["copilot"],
-  "category": "developer-tools",
-  "authors": [
-    { "name": "David Ornstein", "email": "davidorn@microsoft.com" }
-  ]
-}

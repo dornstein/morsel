@@ -48,8 +48,6 @@ await build({
 	// The Copilot runtime provides the SDK to the extensions it starts.
 	external: ['@github/copilot-sdk', '@github/copilot-sdk/*'],
 	define: { MORSEL_BUILD: JSON.stringify(JSON.stringify(buildInfo)) },
-	// Agency's catalog shows the extension's name and description from these first lines.
-	banner: { js: `// Extension: morsel\n// ${pkg.description}` },
 });
 for (const file of ['src/shell.html', 'extension/canvas.html']) {
 	await cp(path.join(root, file), path.join(out, path.basename(file)));
