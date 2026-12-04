@@ -1,0 +1,109 @@
+<!-- Morsel concept diagram recipe template (recipes/concept.md). Change only the syntax in #diagram-syntax. -->
+<style>
+	body { padding: 8px 10px; }
+	/* A wide diagram scrolls sideways rather than shrinking its text too far. */
+	.diagram { overflow-x: auto; }
+	.diagram svg { display: block; margin: 0 auto; height: auto; background: transparent !important; }
+	.error { margin: 4px 0; font-size: 12px; color: var(--color-text-danger); white-space: pre-wrap; }
+</style>
+<div class="diagram" id="diagram" role="img"></div>
+<p class="error" id="error" role="alert" hidden></p>
+
+<script type="text/plain" id="diagram-syntax">
+infographic list-row-horizontal-icon-arrow
+data
+  title Release checklist
+  lists
+    - label Plan
+      desc Agree scope and owners
+      icon clipboard check
+    - label Build
+      desc Implement and review
+      icon code
+    - label Test
+      desc Unit and host tests
+      icon beaker
+    - label Ship
+      desc Release to users
+      icon rocket
+</script>
+<script data-morsel-library="antv-infographic@0.2"></script>
+<script>
+(() => {
+	// Diagrams shrink to fit the Morsel, but not below this share of their own size.
+	const MIN_SCALE = 0.75;
+	const syntax = document.getElementById('diagram-syntax').textContent.trim();
+	const box = document.getElementById('diagram');
+	const error = document.getElementById('error');
+	let diagram;
+
+	const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+	function fail(text) {
+		error.textContent = text;
+		error.hidden = false;
+	}
+
+	// Whether a colour is dark, by drawing it, so any CSS colour works.
+	function isDark(color) {
+		const context = document.createElement('canvas').getContext('2d');
+		context.fillStyle = color;
+		context.fillRect(0, 0, 1, 1);
+		const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
+		return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+	}
+
+	// The diagram at its own size, or smaller to fit the Morsel's width.
+	function fit() {
+		const svg = box.querySelector('svg');
+		const width = Number(svg?.getAttribute('viewBox')?.split(/[\s,]+/)[2]);
+		if (!width) {
+			return;
+		}
+		svg.removeAttribute('width');
+		svg.style.width = `${Math.min(width, Math.max(box.clientWidth, width * MIN_SCALE))}px`;
+	}
+
+	function draw() {
+		error.hidden = true;
+		const template = syntax.match(/^infographic\s+(\S+)/)?.[1];
+		if (typeof AntVInfographic === 'undefined') {
+			fail('The diagram library didn\'t load.');
+			return;
+		}
+		if (!template || !AntVInfographic.getTemplate(template)) {
+			fail(`There's no diagram template named "${template ?? ''}". The first line must be "infographic" and a template name.`);
+			return;
+		}
+		const background = css('--color-background-primary');
+		const dark = background ? isDark(background) : getComputedStyle(document.documentElement).colorScheme.includes('dark');
+		diagram?.destroy?.();
+		box.replaceChildren();
+		diagram = new AntVInfographic.Infographic({
+			container: box,
+			theme: dark ? 'dark' : 'light',
+			themeConfig: { colorBg: background || (dark ? '#1f1f1f' : '#ffffff') },
+		});
+		diagram.on('error', errors => {
+			const messages = (Array.isArray(errors) ? errors : [errors]).map(each => each?.message ?? String(each));
+			fail(`The diagram syntax has problems:\n${[...new Set(messages)].join('\n')}`);
+		});
+		diagram.on('rendered', fit);
+		diagram.render(syntax);
+		box.setAttribute('aria-label', syntax.match(/^\s*title\s+(.+)$/m)?.[1] ?? 'Diagram');
+	}
+
+	draw();
+	// Refit when the Morsel's width changes, in the next frame: resizing the diagram inside the
+	// observer's callback would resize what it observes and make the browser report a loop.
+	let width = 0;
+	new ResizeObserver(([entry]) => {
+		const next = Math.round(entry.contentRect.width);
+		if (next !== width) {
+			width = next;
+			requestAnimationFrame(fit);
+		}
+	}).observe(box);
+	window.addEventListener('morsel-theme', draw);
+})();
+</script>

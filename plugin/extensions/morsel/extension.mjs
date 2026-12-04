@@ -890,21 +890,289 @@ var require_cjs = __commonJS({
 });
 
 // extension/extension.mjs
-import { randomUUID as randomUUID5 } from "node:crypto";
-import { readFile as readFile6 } from "node:fs/promises";
+import { randomUUID as randomUUID6 } from "node:crypto";
+import { readFile as readFile7 } from "node:fs/promises";
 import http3 from "node:http";
-import os2 from "node:os";
-import path5 from "node:path";
+import os3 from "node:os";
+import path8 from "node:path";
 import { fileURLToPath } from "node:url";
 import { createCanvas, joinSession } from "@github/copilot-sdk/extension";
 
+// extension/disk.mjs
+import { lstat, open, readdir, realpath as realpath2, stat as stat2 } from "node:fs/promises";
+import os2 from "node:os";
+import path2 from "node:path";
+
+// extension/workspaces.mjs
+import { readFile, realpath, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+var NO_WORKSPACE = "none";
+async function workspaceOf(folder, { home = os.homedir() } = {}) {
+  const cwd = path.resolve(withoutLongPathPrefix(String(folder)));
+  if (isWithin(cwd, path.join(home, ".copilot", "chats"))) {
+    return { key: NO_WORKSPACE, label: "No workspace" };
+  }
+  const common = await gitCommonDir(cwd);
+  if (common) {
+    return { key: `git:${keyOf(common)}`, label: await asOnDisk(path.basename(common) === ".git" ? path.dirname(common) : common) };
+  }
+  return { key: `folder:${keyOf(cwd)}`, label: await asOnDisk(cwd) };
+}
+async function projectOf(folder, { home = os.homedir() } = {}) {
+  const cwd = path.resolve(withoutLongPathPrefix(String(folder)));
+  if (!isWithin(cwd, path.join(home, ".copilot", "chats"))) {
+    for (let dir = cwd; ; dir = path.dirname(dir)) {
+      if (await stat(path.join(dir, ".git")).then(() => true, () => false)) {
+        return asOnDisk(dir);
+      }
+      if (path.dirname(dir) === dir) {
+        break;
+      }
+    }
+  }
+  return asOnDisk(cwd);
+}
+var asOnDisk = (folder) => realpath(folder).catch(() => folder);
+async function gitCommonDir(cwd) {
+  for (let dir = cwd; ; dir = path.dirname(dir)) {
+    const dotGit = path.join(dir, ".git");
+    const info = await stat(dotGit).catch(() => void 0);
+    if (info?.isDirectory()) {
+      return sharedFolder(dotGit);
+    }
+    if (info?.isFile()) {
+      const linked = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile(dotGit, "utf8").catch(() => ""))?.[1];
+      if (linked) {
+        return sharedFolder(path.resolve(dir, withoutLongPathPrefix(linked)));
+      }
+    }
+    if (path.dirname(dir) === dir) {
+      return void 0;
+    }
+  }
+}
+async function sharedFolder(gitDir) {
+  const common = (await readFile(path.join(gitDir, "commondir"), "utf8").catch(() => "")).trim();
+  return common ? path.resolve(gitDir, common) : gitDir;
+}
+function withoutLongPathPrefix(folder) {
+  return folder.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
+}
+function keyOf(folder) {
+  const key = path.resolve(folder).replace(/\\/g, "/").replace(/\/+$/, "");
+  return process.platform === "win32" ? key.toLowerCase() : key;
+}
+function isWithin(folder, parent) {
+  return keyOf(folder).startsWith(`${keyOf(parent)}/`);
+}
+
+// extension/disk.mjs
+var MAX_READ_BYTES = 25 * 1024 * 1024;
+var MAX_LIST_ENTRIES = 1e4;
+var SENSITIVE = [".ssh", ".aws", ".azure", ".kube", ".gnupg", ".docker", ".git-credentials", ".npmrc", ".copilot"];
+var DEVICE_NAME = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$|clock\$)(\..*)?$/i;
+var SYSTEM_FOLDERS = ["/proc", "/sys", "/dev"];
+var TYPES = new Map(Object.entries({
+  ".txt": "text/plain",
+  ".log": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
+  ".json": "application/json",
+  ".xml": "application/xml",
+  ".yaml": "application/yaml",
+  ".yml": "application/yaml",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".pdf": "application/pdf"
+}));
+var inside = (file2, folder) => keyOf(file2) === keyOf(folder) || isWithin(file2, folder);
+var identity = (info) => `${info.dev}:${info.ino}`;
+function formatBytes(count) {
+  return count < 1024 ? `${count} bytes` : count < 1024 * 1024 ? `${(count / 1024).toFixed(1)} KB` : `${(count / 1024 / 1024).toFixed(1)} MB`;
+}
+function resolvePath(given, { folder, home = os2.homedir() }) {
+  const text = String(given);
+  if (/^~(?=$|[\\/])/.test(text)) {
+    return path2.resolve(home, `.${text.slice(1)}`);
+  }
+  return path2.resolve(withoutLongPathPrefix(String(folder)), withoutLongPathPrefix(text));
+}
+function blocked(file2, { asked }) {
+  if (process.platform === "win32") {
+    if (asked && file2.startsWith("\\\\")) {
+      return file2.startsWith("\\\\.\\") || file2.startsWith("\\\\?\\") ? `${file2} names a device` : `${file2} is on another computer`;
+    }
+    if (file2.slice(2).includes(":")) {
+      return `${file2} names part of a file (an alternate data stream)`;
+    }
+    if (file2.split(/[\\/]/).some((part) => DEVICE_NAME.test(part))) {
+      return `${file2} names a device`;
+    }
+  } else if (SYSTEM_FOLDERS.some((folder) => inside(file2, folder))) {
+    return `${file2} is a system file, not a file on disk`;
+  }
+  return void 0;
+}
+function missing(file2, error62) {
+  return new Error(error62.code === "ENOENT" || error62.code === "ENOTDIR" ? `Couldn't find ${file2}.` : `Couldn't read ${file2} (${error62.code ?? error62.message}).`);
+}
+function tooBig(file2, size) {
+  return new Error(`${file2} is ${formatBytes(Number(size))}; morsel.files.read reads files up to ${formatBytes(MAX_READ_BYTES)}.`);
+}
+async function classifyFile({ action, path: given, folder, project, home = os2.homedir() }) {
+  if (typeof given !== "string" || !given || given.includes("\0")) {
+    throw new Error("morsel.files needs the path of a file or folder.");
+  }
+  const listing = action === "list";
+  const watching = action === "watch";
+  const verb = watching ? "Watch" : listing ? "List" : "Read";
+  const resolved = resolvePath(given, { folder, home });
+  const display = { title: `${verb} ${resolved}`, notes: [], copy: { text: resolved, what: "path" } };
+  const block = (reason) => ({ verdict: "block", reason, display, scopes: [] });
+  const refused = blocked(resolved, { asked: true });
+  if (refused) {
+    return block(refused);
+  }
+  let real;
+  let info;
+  try {
+    real = withoutLongPathPrefix(await realpath2(resolved));
+    info = await stat2(real, { bigint: true });
+  } catch (error62) {
+    throw missing(resolved, error62);
+  }
+  Object.assign(display, { title: `${verb} ${real}`, copy: { text: real, what: "path" } });
+  if (given !== real) {
+    display.notes.push(`Asked for ${given}`);
+  }
+  const refusedReal = blocked(real, { asked: false });
+  if (refusedReal) {
+    return block(refusedReal);
+  }
+  if (watching ? !info.isFile() && !info.isDirectory() : listing ? !info.isDirectory() : !info.isFile()) {
+    if (info.isDirectory()) {
+      throw new Error(`${real} is a folder: list it with morsel.files.list.`);
+    }
+    if (info.isFile()) {
+      throw new Error(`${real} is a file, not a folder: read it with morsel.files.read.`);
+    }
+    return block(`${real} isn't a file or a folder`);
+  }
+  const tree = watching && info.isDirectory();
+  if (action === "read") {
+    if (info.size > MAX_READ_BYTES) {
+      throw tooBig(real, info.size);
+    }
+    display.details = formatBytes(Number(info.size));
+  }
+  if (tree) {
+    display.details = "The folder and its subfolders";
+  }
+  display.notes.push(watching ? `While the Morsel runs, it's told when ${tree ? "anything in it" : "it"} changes, and can send that to any site it can reach.` : `The Morsel can send what it ${listing ? "lists" : "reads"} to any site it can reach.`);
+  const checked = { path: real, identity: identity(info), ...watching && { kind: tree ? "folder" : "file" } };
+  const sensitive = SENSITIVE.map((name) => path2.join(home, name)).find((place) => inside(real, place) && !(project && isWithin(project, place) && inside(real, project)));
+  if (sensitive && watching) {
+    return block(`${sensitive} can hold credentials or the chat host's own data, so Morsels can't watch it`);
+  }
+  if (sensitive) {
+    return { verdict: "ask", reason: `${sensitive} can hold credentials or the chat host's own data, so it can only be allowed once.`, display, scopes: [], checked };
+  }
+  const folderOf = listing || tree ? real : path2.dirname(real);
+  const scopes = [
+    ...tree ? [] : [listing ? { key: `listing:${keyOf(real)}`, label: `Listing ${real}` } : { key: `file:${keyOf(real)}`, label: `Reading ${real}`, default: true }],
+    { key: `folder:${keyOf(folderOf)}`, label: `Reading and listing in ${folderOf} and its subfolders`, default: listing || tree },
+    ...project && inside(real, project) ? [{ key: "project", label: "Reading and listing in the chat's project folder" }] : []
+  ];
+  const covers = new Set(scopes.map((scope) => scope.key));
+  for (let dir = folderOf; ; dir = path2.dirname(dir)) {
+    covers.add(`folder:${keyOf(dir)}`);
+    if (path2.dirname(dir) === dir) {
+      break;
+    }
+  }
+  return { verdict: "ask-sticky", display, scopes, covers: [...covers], checked };
+}
+function until(work, stop) {
+  return Promise.race([work, new Promise((resolve, reject) => {
+    if (stop.aborted) {
+      reject(stop.reason);
+    }
+    stop.addEventListener("abort", () => reject(stop.reason), { once: true });
+  })]);
+}
+async function withTimeout(file2, signal, timeoutMs, work) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const stop = AbortSignal.any([signal, timeout]);
+  try {
+    return await until(work(stop), stop);
+  } catch (error62) {
+    if (timeout.aborted) {
+      throw Object.assign(new Error(`${file2} wasn't read within ${timeoutMs / 1e3} seconds.`), {
+        status: "timed out",
+        detail: `It wasn't read within ${timeoutMs / 1e3} seconds.`
+      });
+    }
+    throw Object.assign(new Error(`Couldn't read ${file2}: ${error62.message}`), { detail: error62.message });
+  }
+}
+function readChecked({ path: file2, identity: checkedIdentity }, signal, timeoutMs) {
+  return withTimeout(file2, signal, timeoutMs, async (stop) => {
+    const handle = await open(file2, "r");
+    try {
+      const info = await handle.stat({ bigint: true });
+      if (!info.isFile() || identity(info) !== checkedIdentity) {
+        throw new Error("it changed after it was checked.");
+      }
+      if (info.size > MAX_READ_BYTES) {
+        throw tooBig("it", info.size);
+      }
+      const body = await handle.readFile({ signal: stop });
+      if (body.length > MAX_READ_BYTES) {
+        throw tooBig("it", body.length);
+      }
+      return { path: file2, name: path2.basename(file2), size: body.length, modified: Number(info.mtimeMs), type: TYPES.get(path2.extname(file2).toLowerCase()) ?? "", body };
+    } finally {
+      handle.close().catch(() => {
+      });
+    }
+  });
+}
+function listChecked({ path: folder, identity: checkedIdentity }, signal, timeoutMs) {
+  return withTimeout(folder, signal, timeoutMs, async () => {
+    const entries = await readdir(folder, { withFileTypes: true });
+    if (identity(await stat2(folder, { bigint: true })) !== checkedIdentity) {
+      throw new Error("it changed after it was checked.");
+    }
+    if (entries.length > MAX_LIST_ENTRIES) {
+      throw new Error(`it has ${entries.length} entries; morsel.files.list lists folders of up to ${MAX_LIST_ENTRIES}.`);
+    }
+    const listed = await Promise.all(entries.map(async (entry) => {
+      const kind = entry.isFile() ? "file" : entry.isDirectory() ? "folder" : entry.isSymbolicLink() ? "link" : "other";
+      const info = kind === "other" ? void 0 : await lstat(path2.join(folder, entry.name)).catch(() => void 0);
+      return { name: entry.name, kind, ...kind === "file" && info && { size: info.size }, ...info && { modified: info.mtimeMs } };
+    }));
+    return { path: folder, entries: listed.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0) };
+  });
+}
+
 // extension/grants.mjs
 import { randomUUID } from "node:crypto";
-import { mkdir as mkdir2, readFile, rm as rm2, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { mkdir as mkdir2, readFile as readFile2, rm as rm2, writeFile } from "node:fs/promises";
+import path3 from "node:path";
 
 // extension/files.mjs
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, rename, rm, stat as stat3 } from "node:fs/promises";
 var LOCK_WAIT_MS = 5e3;
 var LOCK_STALE_MS = 1e4;
 var delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -918,7 +1186,7 @@ async function withLock(lock, save) {
         throw error62;
       }
     }
-    const age = await stat(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
+    const age = await stat3(lock).then((info) => Date.now() - info.mtimeMs, () => 0);
     if (age > LOCK_STALE_MS) {
       await rm(lock, { recursive: true, force: true });
     } else if (Date.now() > end) {
@@ -952,13 +1220,13 @@ var appliesIn = (approval, { chat, workspace }) => (approval.workspace === void 
 var GrantStore = class {
   constructor(folder) {
     this.folder = folder;
-    this.file = path.join(folder, "grants.json");
-    this.lock = path.join(folder, "grants.lock");
+    this.file = path3.join(folder, "grants.json");
+    this.lock = path3.join(folder, "grants.lock");
   }
   async list() {
     let text;
     try {
-      text = await readFile(this.file, "utf8");
+      text = await readFile2(this.file, "utf8");
     } catch (error62) {
       if (error62.code === "ENOENT") {
         return [];
@@ -1009,13 +1277,13 @@ var GrantStore = class {
 
 // extension/history.mjs
 import { randomUUID as randomUUID3 } from "node:crypto";
-import { mkdir as mkdir4, readFile as readFile3, rm as rm4, writeFile as writeFile3 } from "node:fs/promises";
-import path3 from "node:path";
+import { mkdir as mkdir4, readFile as readFile4, rm as rm4, writeFile as writeFile3 } from "node:fs/promises";
+import path5 from "node:path";
 
 // extension/morsels.mjs
 import { randomBytes, randomUUID as randomUUID2 } from "node:crypto";
-import { copyFile, mkdir as mkdir3, readFile as readFile2, rm as rm3, stat as stat2, writeFile as writeFile2 } from "node:fs/promises";
-import path2 from "node:path";
+import { copyFile, mkdir as mkdir3, readFile as readFile3, rm as rm3, stat as stat4, writeFile as writeFile2 } from "node:fs/promises";
+import path4 from "node:path";
 var ID = /^[\w-]{22}$/;
 var isMorselId = (id) => typeof id === "string" && ID.test(id);
 var newMorselId = () => randomBytes(16).toString("base64url");
@@ -1035,11 +1303,11 @@ var MorselStore = class {
     if (typeof id !== "string" || !ID.test(id)) {
       throw new Error(`"${id}" isn't a Morsel ID.`);
     }
-    return path2.join(this.folder, `${Buffer.from(id).toString("hex")}${extension}`);
+    return path4.join(this.folder, `${Buffer.from(id).toString("hex")}${extension}`);
   }
   async get(id) {
     try {
-      return JSON.parse(await readFile2(this.#file(id), "utf8"));
+      return JSON.parse(await readFile3(this.#file(id), "utf8"));
     } catch (error62) {
       if (error62.code === "ENOENT") {
         return void 0;
@@ -1090,8 +1358,8 @@ var MorselStore = class {
   }
   // Stores a new version made from the whole new HTML, or from edits applied in order to the
   // current HTML. Each edit's `find` must appear exactly once. With `chat`, only the chat that
-  // owns the Morsel can change it.
-  update(id, { title, html, edits, chat }) {
+  // owns the Morsel can change it. `check`, if given, can refuse the new HTML by throwing.
+  update(id, { title, html, edits, chat, check: check2 }) {
     return this.#change(id, (current) => {
       if (!current) {
         throw new Error(`There's no stored Morsel with ID ${id}.`);
@@ -1105,11 +1373,13 @@ var MorselStore = class {
       if (html === void 0 && edits === void 0 && title === void 0) {
         throw new Error("Nothing to change: pass html, edits or title.");
       }
+      const next = edits ? applyEdits(current.html, edits) : html ?? current.html;
+      check2?.(next);
       return {
         ...current,
         version: current.version + 1,
         title: title ?? current.title,
-        html: edits ? applyEdits(current.html, edits) : html ?? current.html,
+        html: next,
         updated: (/* @__PURE__ */ new Date()).toISOString()
       };
     });
@@ -1118,7 +1388,7 @@ var MorselStore = class {
   // memory until the Morsel's file changes, for pages that ask again and again.
   async info(id) {
     const file2 = this.#file(id);
-    const modified = await stat2(file2).then((info2) => `${info2.mtimeMs}:${info2.size}`, (error62) => {
+    const modified = await stat4(file2).then((info2) => `${info2.mtimeMs}:${info2.size}`, (error62) => {
       if (error62.code === "ENOENT") {
         return void 0;
       }
@@ -1189,7 +1459,7 @@ var MorselStore = class {
   async thumbnail(id) {
     const file2 = this.#file(id, ".png");
     try {
-      return { file: file2, modified: (await stat2(file2)).mtimeMs };
+      return { file: file2, modified: (await stat4(file2)).mtimeMs };
     } catch (error62) {
       if (error62.code === "ENOENT") {
         return void 0;
@@ -1347,7 +1617,7 @@ var MorselHistory = class {
   async #read() {
     let text;
     try {
-      text = await readFile3(this.file, "utf8");
+      text = await readFile4(this.file, "utf8");
     } catch (error62) {
       if (error62.code === "ENOENT") {
         return void 0;
@@ -1363,7 +1633,7 @@ var MorselHistory = class {
   }
   // Each change takes the file's lock, re-reads it and replaces it whole.
   async #change(apply) {
-    await mkdir4(path3.dirname(this.file), { recursive: true });
+    await mkdir4(path5.dirname(this.file), { recursive: true });
     return withLock(`${this.file.replace(/\.json$/, "")}.lock`, async () => {
       const current = await this.#read();
       const changed = sorted(apply(current ?? []));
@@ -1388,6 +1658,70 @@ function trim(entries, workspace) {
   return sorted(entries).filter((entry) => entry.workspace !== workspace || entry.kept || recent++ < RECENT_LIMIT);
 }
 
+// extension/libraries.mjs
+import { readFile as readFile5 } from "node:fs/promises";
+import path6 from "node:path";
+var LIBRARIES = {
+  "chart.js@4": {
+    package: "chart.js",
+    file: "dist/chart.umd.min.js",
+    about: "Chart.js 4: canvas charts (bar, line, area, pie, doughnut, scatter, bubble, radar), as the global Chart."
+  },
+  "d3@7": {
+    package: "d3",
+    file: "dist/d3.min.js",
+    about: "d3 7: SVG visualizations, scales, axes, shapes and layouts, as the global d3. Its loaders such as d3.json and d3.csv use fetch, which Morsels can't; get data with morsel.fetch and parse it with d3.csvParse and the like."
+  },
+  // AntV Infographic is at version 0, where each minor version can break, so its name has both.
+  "antv-infographic@0.2": {
+    entry: "antv-infographic.js",
+    globalName: "AntVInfographic",
+    packages: ["@antv/infographic", "@fluentui/svg-icons"],
+    about: "AntV Infographic 0.2: SmartArt-style concept diagrams (lists, steps, processes, timelines, comparisons, SWOT, hierarchies, mind maps, relation flows) drawn from its short text syntax, as the global AntVInfographic, with Fluent icons and the editor font. Read the Morsel skill's concept diagram recipe before using it."
+  }
+};
+var libraryFile = (name) => `${name}.js`;
+var MANIFEST_FILE = "manifest.json";
+var TAG = /<script\b[^>]*?\sdata-morsel-library\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+function librariesIn(html) {
+  return [...new Set([...String(html).matchAll(TAG)].map((match) => (match[1] ?? match[2] ?? match[3]).trim()))];
+}
+function checkLibraries(html) {
+  const unknown2 = librariesIn(html).filter((name) => !Object.hasOwn(LIBRARIES, name));
+  if (unknown2.length) {
+    throw new Error(`Morsel has no ${unknown2.length > 1 ? "libraries" : "library"} named ${unknown2.map((name) => `"${name}"`).join(", ")}. Available: ${Object.keys(LIBRARIES).join(", ")}.`);
+  }
+}
+var LibraryFiles = class {
+  #loaded = /* @__PURE__ */ new Map();
+  #manifest;
+  constructor(folder) {
+    this.folder = folder;
+  }
+  #code(name) {
+    let loading = this.#loaded.get(name);
+    if (!loading) {
+      loading = readFile5(path6.join(this.folder, libraryFile(name)), "utf8");
+      this.#loaded.set(name, loading);
+      loading.catch(() => this.#loaded.delete(name));
+    }
+    return loading;
+  }
+  // The code of each library the page asks for, by name, or null for one Morsel doesn't have.
+  async forPage(html) {
+    const names = librariesIn(html);
+    const codes = await Promise.all(names.map((name) => Object.hasOwn(LIBRARIES, name) ? this.#code(name).catch(() => null) : null));
+    return Object.fromEntries(names.map((name, index) => [name, codes[index]]));
+  }
+  // What a library is, for a trace: its package and exact version, and its size, such as
+  // "chart.js 4.6.2, 208 KB".
+  async describe(name) {
+    this.#manifest ??= readFile5(path6.join(this.folder, MANIFEST_FILE), "utf8").then(JSON.parse).catch(() => ({}));
+    const about2 = (await this.#manifest)[name];
+    return about2 ? `${about2.package} ${about2.version}, ${Math.round(about2.bytes / 1024)} KB` : void 0;
+  }
+};
+
 // extension/requests.mjs
 import { createHash, randomUUID as randomUUID4 } from "node:crypto";
 var MORSEL_LOG_LIMIT = 50;
@@ -1400,13 +1734,15 @@ var RequestManager = class {
   log = [];
   // chat: this chat's ID. workspace(): resolves with this chat's workspace key. grants: a
   // GrantStore, for approvals for any Morsel. morsels: a MorselStore, for approvals for one
-  // Morsel.
-  constructor({ chat, workspace, grants: grants2, morsels: morsels2, approvalTimeoutMs }) {
+  // Morsel. watches(): this chat's file watches, each { id, caller, morsel, path }, for the
+  // pages to show; call changed() when they change.
+  constructor({ chat, workspace, grants: grants2, morsels: morsels2, approvalTimeoutMs, watches: watches2 }) {
     this.chat = chat;
     this.workspace = workspace;
     this.grants = grants2;
     this.morsels = morsels2;
     this.approvalTimeoutMs = approvalTimeoutMs;
+    this.watches = watches2;
   }
   // entry: { kind, morsel, caller, ... }. morsel is the ID of the Morsel it's about; caller,
   // for a request from a Morsel with no ID, is the frame that sent it.
@@ -1428,12 +1764,18 @@ var RequestManager = class {
     this.#changed();
   }
   // Checks a request and runs it if it's allowed.
-  // - request: { kind, action, target, from: { chat, workspace, morsel, morselTitle, stored },
-  //   caller, chain }, where caller is the ID of the Morsel frame that sent it, which shows its
-  //   prompt, and chain is shared by a request and the requests its redirects lead to.
+  // - request: { kind, action, target, about, from: { chat, workspace, morsel, morselTitle,
+  //   stored }, caller, chain }, where about names the request in messages for the Morsel (by
+  //   default "the request to <target>"), caller is the ID of the Morsel frame that sent it,
+  //   which shows its prompt, and chain is shared by a request and the requests its redirects
+  //   lead to.
   // - classify(): resolves with the classifier's result: { verdict, reason, display, scopes,
-  //   checked }, where checked is the form of the request the classifier checked.
-  // - execute(checked, signal): carries out the request and resolves with { result, summary }.
+  //   covers, checked }, where covers lists the keys of the remembered approvals that cover the
+  //   request, if there are more than its scopes' (a folder's covers the files in it), and
+  //   checked is the form of the request the classifier checked.
+  // - execute(checked, signal, { remembered }): carries out the request and resolves with
+  //   { result, summary }. remembered is true when a remembered approval allowed it, rather
+  //   than a rule or the user's answer for just this request.
   // Resolves with the result, or rejects with a message for the Morsel. The log entry's
   // decision says what allowed or refused the request where its status doesn't already, and
   // its ms is how long the request took once allowed, not counting the wait for an answer.
@@ -1466,7 +1808,7 @@ var RequestManager = class {
     this.update(entry, { status: "in progress" });
     const started = Date.now();
     try {
-      const { result, summary: summary2 } = await execute(classification.checked, signal);
+      const { result, summary: summary2 } = await execute(classification.checked, signal, { remembered: decision.remembered === true });
       this.update(entry, { status: "ok", ms: Date.now() - started, summary: summary2 });
       return result;
     } catch (error62) {
@@ -1486,7 +1828,7 @@ var RequestManager = class {
     if (verdict === "ask-sticky") {
       const grant = (await this.#approvalsFor(request.from.morsel)).find((each) => this.#covers(each, request, classification));
       if (grant) {
-        return { allowed: true, how: `Remembered approval: ${this.describe(grant, request.from)}` };
+        return { allowed: true, remembered: true, how: `Remembered approval: ${this.describe(grant, request.from)}` };
       }
     }
     if (verdict === "ask" || verdict === "ask-sticky") {
@@ -1494,7 +1836,7 @@ var RequestManager = class {
       return this.#ask(request, classification, signal);
     }
     const why = verdict === "block" ? reason : `unknown verdict "${verdict}"`;
-    return { allowed: false, status: "blocked", how: why, message: `The request to ${request.target} was blocked: ${why}.` };
+    return { allowed: false, status: "blocked", how: why, message: `${sentence(about(request))} was blocked: ${why}.` };
   }
   // The remembered approvals that could cover a Morsel's requests, in any chat: its own,
   // marked with its ID, and those for any Morsel. One that can't be read doesn't apply, so the
@@ -1504,8 +1846,13 @@ var RequestManager = class {
     const own2 = morsel === void 0 ? [] : await this.morsels.approvals(morsel).catch(() => []);
     return [...own2.map((approval) => ({ ...approval, morsel })), ...any2];
   }
+  // Whether a remembered approval still covers a request it allowed, such as a file watch that
+  // lasts after an approval is revoked.
+  async covered(request, classification) {
+    return (await this.#approvalsFor(request.from.morsel)).some((grant) => this.#covers(grant, request, classification));
+  }
   #covers(grant, request, classification) {
-    return grant.kind === request.kind && classification.scopes.some((scope) => scope.key === grant.key) && appliesIn(grant, request.from) && (grant.morsel === "*" || request.from.morsel !== void 0 && grant.morsel === request.from.morsel);
+    return grant.kind === request.kind && (classification.covers ?? classification.scopes.map((scope) => scope.key)).includes(grant.key) && appliesIn(grant, request.from) && (grant.morsel === "*" || request.from.morsel !== void 0 && grant.morsel === request.from.morsel);
   }
   // Identical requests waiting at the same time share one prompt, which shows in each Morsel
   // frame waiting on it.
@@ -1542,7 +1889,7 @@ var RequestManager = class {
       allowed: false,
       status: "timed out",
       how: `No answer within ${this.approvalTimeoutMs / 6e4} minutes`,
-      message: `The request to ${request.target} wasn't answered within ${this.approvalTimeoutMs / 6e4} minutes.`
+      message: `${sentence(about(request))} wasn't answered within ${this.approvalTimeoutMs / 6e4} minutes.`
     }), this.approvalTimeoutMs);
     this.#pending.set(prompt.id, prompt);
     return prompt;
@@ -1559,11 +1906,16 @@ var RequestManager = class {
       wake();
     }
   }
+  // Tells the pages waiting for changes that something they show changed outside the manager.
+  changed() {
+    this.#changed();
+  }
   // What one Morsel frame's page shows: the prompts the frame's requests are waiting on, the
-  // Morsel's recent activity in this chat, and the remembered approvals that apply to it in
-  // this chat. morsel is the Morsel's ID, if it has one; otherwise its activity is matched by
-  // the frame. The result's version changes whenever what it shows does. With `wait` and the
-  // version the page already has, holds until it changes, `waitMs` passes or `signal` aborts.
+  // Morsel's recent activity in this chat, the remembered approvals that apply to it in this
+  // chat, and the files and folders it watches in this chat. morsel is the Morsel's ID, if it
+  // has one; otherwise its activity and watches are matched by the frame. The result's version
+  // changes whenever what it shows does. With `wait` and the version the page already has,
+  // holds until it changes, `waitMs` passes or `signal` aborts.
   async watch({ caller, morsel }, version2, { wait = false, waitMs = WATCH_MS2, signal } = {}) {
     let dirty = false;
     let ended = !wait;
@@ -1609,9 +1961,10 @@ var RequestManager = class {
       scopes: classification.scopes
     }));
     const activity = this.log.filter((entry) => morsel !== void 0 ? entry.morsel === morsel : entry.morsel === void 0 && entry.caller === caller).map(({ from, caller: _caller, ...entry }) => entry);
+    const watching = (this.watches?.() ?? []).filter((watch) => morsel !== void 0 ? watch.morsel === morsel : watch.morsel === void 0 && watch.caller === caller).map(({ id, path: path9 }) => ({ id, path: path9 })).sort((a, b) => a.path.localeCompare(b.path));
     const here2 = { chat: this.chat, workspace: await this.workspace() };
     const approvals = (await this.#approvalsFor(morsel)).filter((grant) => appliesIn(grant, here2)).map((grant) => ({ id: grant.id, label: grant.label, where: this.#where(grant, here2), own: grant.morsel !== "*" }));
-    const view = { prompts, activity, approvals };
+    const view = { prompts, activity, approvals, watching };
     return { version: createHash("sha256").update(JSON.stringify(view)).digest("base64url").slice(0, 16), ...view };
   }
   // This chat's activity, newest last, for the model: all of it, or one Morsel's.
@@ -1627,7 +1980,7 @@ var RequestManager = class {
     }
     const { request, classification } = prompt;
     if (choice?.answer === "deny") {
-      this.#close(prompt, { allowed: false, status: "denied", message: `The user denied the request to ${request.target}.` });
+      this.#close(prompt, { allowed: false, status: "denied", message: `The user denied ${about(request)}.` });
       return;
     }
     if (choice?.answer === "once") {
@@ -1658,10 +2011,10 @@ var RequestManager = class {
     };
     const grant = thisMorsel ? { ...await this.morsels.addApproval(request.from.morsel, approval), morsel: request.from.morsel } : await this.grants.add({ ...approval, morsel: "*" });
     this.record({ kind: "approval", morsel: request.from.morsel, caller: request.caller, action: "remembered", what: this.describe(grant, request.from) });
-    this.#close(prompt, { allowed: true, how: `You allowed it from now on: ${this.describe(grant, request.from)}` });
+    this.#close(prompt, { allowed: true, remembered: true, how: `You allowed it from now on: ${this.describe(grant, request.from)}` });
     for (const other of [...this.#pending.values()]) {
       if (other.classification.verdict === "ask-sticky" && this.#covers(grant, other.request, other.classification)) {
-        this.#close(other, { allowed: true, how: `Remembered approval: ${this.describe(grant, other.request.from)}` });
+        this.#close(other, { allowed: true, remembered: true, how: `Remembered approval: ${this.describe(grant, other.request.from)}` });
       }
     }
   }
@@ -1698,6 +2051,355 @@ var RequestManager = class {
 function logOwner(entry) {
   return entry.morsel ?? entry.caller ?? "";
 }
+var about = (request) => request.about ?? `the request to ${request.target}`;
+var sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+// extension/watches.mjs
+import { randomUUID as randomUUID5 } from "node:crypto";
+import { watch as watchFolder } from "node:fs";
+import { lstat as lstat2, stat as stat5 } from "node:fs/promises";
+import path7 from "node:path";
+var WATCH_LIMITS = Object.freeze({
+  // Watches one frame can have at once.
+  perFrame: 32,
+  // Watchers from the operating system in all, shared by every frame.
+  watchers: 64,
+  // Changed paths that wait for a frame, for each watch. Past this, the frame gets 'overflow'
+  // for the watch instead.
+  queued: 256,
+  // How long changes gather before they're sent, and the least time between two sends to a
+  // frame, so a stream of changes costs a frame at most one call a second.
+  settleMs: 200,
+  gapMs: 1e3,
+  // How long a call waits for changes, and how long a frame can go without calling before its
+  // watches end.
+  waitMs: 5e4,
+  idleMs: 12e4
+});
+var identityOf = (info) => `${info.dev}:${info.ino}`;
+var WatchManager = class {
+  #frames = /* @__PURE__ */ new Map();
+  #sources = /* @__PURE__ */ new Map();
+  #watches = /* @__PURE__ */ new Map();
+  // limits: changes to WATCH_LIMITS. watch: fs.watch, or a stand-in for tests. onEnd(watch,
+  // reason): called when a watch ends other than by the Morsel or its page stopping it.
+  // onChange(): called whenever a watch starts or ends.
+  constructor({ limits, watch = watchFolder, onEnd, onChange } = {}) {
+    this.limits = { ...WATCH_LIMITS, ...limits };
+    this.watchFolder = watch;
+    this.onEnd = onEnd;
+    this.onChange = onChange;
+  }
+  // Throws if the frame can't have another watch.
+  room(caller) {
+    if ((this.#frames.get(caller)?.watches.size ?? 0) >= this.limits.perFrame) {
+      throw new Error(`This Morsel is already watching ${this.limits.perFrame} files and folders, the most it can at once. Stop watching one first.`);
+    }
+  }
+  // Starts watching what classifyFile checked, { path, identity, kind: 'file' | 'folder' }, for
+  // the frame `caller` of the Morsel `morsel`, called `title`. data goes with the watch, for
+  // list(). Resolves with { watch, path, kind }, where watch is the new watch's ID.
+  async add({ caller, morsel, title, path: target, identity: identity2, kind, data }) {
+    const folder = kind === "folder" ? target : path7.dirname(target);
+    let infos;
+    try {
+      infos = await Promise.all([stat5(target, { bigint: true }), stat5(folder, { bigint: true })]);
+    } catch (error62) {
+      throw new Error(`Couldn't watch ${target} (${error62.code ?? error62.message}).`);
+    }
+    if (identityOf(infos[0]) !== identity2) {
+      throw new Error(`Couldn't watch ${target}: it changed after it was checked.`);
+    }
+    this.room(caller);
+    const source = this.#source(folder, kind === "folder", identityOf(infos[1]));
+    const frame = this.#frame(caller);
+    const watch = { id: randomUUID5(), caller, morsel, title, path: target, key: keyOf(target), kind, data, frame, source, changes: /* @__PURE__ */ new Map(), overflow: false };
+    source.watches.add(watch);
+    frame.watches.add(watch);
+    this.#watches.set(watch.id, watch);
+    if (!frame.call) {
+      this.#idle(frame);
+    }
+    this.onChange?.();
+    return { watch: watch.id, path: target, kind };
+  }
+  // Resolves with { changes, watching }: what changed in the frame's watches since its last
+  // call, each { watch, path, kind }, and how many of its watches are live or have an end still
+  // to tell. kind is 'added' (created, or replaced by another file), 'changed', 'removed',
+  // 'overflow' (too many changes to list, so look again at all the watch covers) or 'ended'
+  // (with a reason). With wait, waits up to waitMs for changes. A newer call for the frame
+  // takes the place of a waiting one, which resolves with no changes, so each frame has at most
+  // one call waiting.
+  async next(caller, { wait = false, signal } = {}) {
+    const frame = this.#frames.get(caller);
+    if (!frame) {
+      return { changes: [], watching: 0 };
+    }
+    const call = {};
+    frame.call?.wake?.();
+    frame.call = call;
+    clearTimeout(frame.idle);
+    try {
+      if (wait && !frame.ready && (frame.watches.size > 0 || this.#pending(frame)) && !signal?.aborted) {
+        await new Promise((resolve) => {
+          let timer;
+          call.wake = () => {
+            clearTimeout(timer);
+            signal?.removeEventListener("abort", call.wake);
+            resolve();
+          };
+          timer = setTimeout(call.wake, this.limits.waitMs);
+          signal?.addEventListener("abort", call.wake, { once: true });
+        });
+      }
+      const changes = frame.call === call && frame.ready && !signal?.aborted ? await this.#take(frame) : [];
+      return { changes, watching: frame.watches.size + frame.ended.length };
+    } finally {
+      if (frame.call === call) {
+        frame.call = void 0;
+        this.#idle(frame);
+      }
+    }
+  }
+  // Stops the frame's watches with these IDs, or with 'all', all of them, without telling the
+  // frame. Returns how many it has left.
+  stop(caller, which) {
+    const frame = this.#frames.get(caller);
+    if (!frame) {
+      return 0;
+    }
+    for (const watch of [...frame.watches]) {
+      if (which === "all" || Array.isArray(which) && which.includes(watch.id)) {
+        this.#end(watch);
+      }
+    }
+    if (which === "all") {
+      frame.ended = [];
+    }
+    if (frame.watches.size === 0 && frame.ended.length === 0) {
+      frame.call?.wake?.();
+    }
+    this.#tidy(frame);
+    return frame.watches.size;
+  }
+  // Ends a watch and tells its frame why.
+  end(id, reason) {
+    const watch = this.#watches.get(id);
+    if (watch) {
+      this.#end(watch, reason, { tell: true, record: true });
+    }
+  }
+  list() {
+    return [...this.#watches.values()].map(({ id, caller, morsel, title, path: watched, kind, data }) => ({ id, caller, morsel, title, path: watched, kind, data }));
+  }
+  // What the watches cost now: frames with watches, watches, watchers from the operating system,
+  // changed paths waiting for frames, and calls waiting for changes.
+  stats() {
+    const frames = [...this.#frames.values()];
+    return {
+      frames: frames.length,
+      watches: this.#watches.size,
+      watchers: this.#sources.size,
+      queued: [...this.#watches.values()].reduce((sum, watch) => sum + watch.changes.size, 0),
+      waiting: frames.filter((frame) => frame.call).length
+    };
+  }
+  close() {
+    for (const watch of [...this.#watches.values()]) {
+      this.#end(watch);
+    }
+    for (const frame of [...this.#frames.values()]) {
+      frame.call?.wake?.();
+      this.#forget(frame);
+    }
+  }
+  #frame(caller) {
+    let frame = this.#frames.get(caller);
+    if (!frame) {
+      frame = { caller, watches: /* @__PURE__ */ new Set(), ended: [], ready: false, sent: 0, timer: void 0, idle: void 0, call: void 0 };
+      this.#frames.set(caller, frame);
+    }
+    return frame;
+  }
+  #source(folder, recursive2, identity2) {
+    const key = `${recursive2 ? "tree" : "folder"}:${keyOf(folder)}`;
+    const existing = this.#sources.get(key);
+    if (existing) {
+      return existing;
+    }
+    if (this.#sources.size >= this.limits.watchers) {
+      throw new Error(`Morsels in this chat are already watching ${this.limits.watchers} folders, the most they can at once.`);
+    }
+    const source = { key, path: folder, recursive: recursive2, identity: identity2, watches: /* @__PURE__ */ new Set(), checking: void 0 };
+    try {
+      source.watcher = this.watchFolder(folder, { recursive: recursive2 }, (event, name) => this.#event(source, event, name));
+    } catch (error62) {
+      const code = error62.code ?? error62.message;
+      throw new Error(code === "ENOSPC" || code === "EMFILE" ? `Couldn't watch ${folder}: the system's limit on watched folders was reached (${code}).` : `Couldn't watch ${folder} (${code}).`);
+    }
+    source.watcher.on("error", (error62) => this.#lost(source, `Stopped watching ${folder}: ${error62.message}`));
+    this.#sources.set(key, source);
+    return source;
+  }
+  #event(source, event, name) {
+    if (this.#sources.get(source.key) !== source) {
+      return;
+    }
+    const named = typeof name === "string" && name !== "";
+    if (named && path7.isAbsolute(name)) {
+      this.#check(source);
+      return;
+    }
+    const changed = named ? path7.join(source.path, name) : void 0;
+    const renamed = event === "rename";
+    if (source.recursive) {
+      for (const watch of source.watches) {
+        if (changed === void 0) {
+          this.#overflow(watch);
+        } else {
+          this.#queue(watch, changed, renamed);
+        }
+      }
+      return;
+    }
+    const key = changed === void 0 ? void 0 : keyOf(changed);
+    for (const watch of source.watches) {
+      if (key === void 0 || key === watch.key) {
+        this.#queue(watch, watch.path, renamed);
+      }
+    }
+  }
+  #queue(watch, file2, renamed) {
+    if (watch.overflow) {
+      return;
+    }
+    if (!watch.changes.has(file2) && watch.changes.size >= this.limits.queued) {
+      this.#overflow(watch);
+      return;
+    }
+    watch.changes.set(file2, renamed || watch.changes.get(file2) === true);
+    this.#schedule(watch.frame);
+  }
+  #overflow(watch) {
+    watch.changes.clear();
+    watch.overflow = true;
+    this.#schedule(watch.frame);
+  }
+  #pending(frame) {
+    return frame.ended.length > 0 || [...frame.watches].some((watch) => watch.overflow || watch.changes.size > 0);
+  }
+  // Changes are ready settleMs after the first of them, and gapMs after the last send.
+  #schedule(frame) {
+    if (frame.timer !== void 0 || frame.ready) {
+      return;
+    }
+    frame.timer = setTimeout(() => {
+      frame.timer = void 0;
+      if (this.#pending(frame)) {
+        frame.ready = true;
+        frame.call?.wake?.();
+      }
+    }, Math.max(this.limits.settleMs, frame.sent + this.limits.gapMs - Date.now()));
+  }
+  async #take(frame) {
+    frame.ready = false;
+    frame.sent = Date.now();
+    const touched = new Set([...frame.watches].filter((watch) => watch.overflow || watch.changes.size > 0).map((watch) => watch.source));
+    await Promise.all([...touched].map((source) => this.#check(source)));
+    const changes = frame.ended.splice(0);
+    const looks = [];
+    for (const watch of frame.watches) {
+      if (watch.overflow) {
+        watch.overflow = false;
+        changes.push({ watch: watch.id, path: watch.path, kind: "overflow" });
+      }
+      for (const [file2, renamed] of watch.changes) {
+        looks.push(lstat2(file2).then(() => renamed ? "added" : "changed", () => "removed").then((kind) => ({ watch: watch.id, path: file2, kind })));
+      }
+      watch.changes.clear();
+    }
+    changes.push(...await Promise.all(looks));
+    return changes;
+  }
+  // Ends the source's watches if its folder isn't there any more, or is another folder now.
+  #check(source) {
+    source.checking ??= stat5(source.path, { bigint: true }).then(identityOf, () => void 0).then((identity2) => {
+      source.checking = void 0;
+      if (identity2 !== source.identity) {
+        this.#lost(source, `${source.path} was moved or removed`);
+      }
+    });
+    return source.checking;
+  }
+  #lost(source, reason) {
+    if (this.#sources.get(source.key) !== source) {
+      return;
+    }
+    for (const watch of [...source.watches]) {
+      this.#end(watch, reason, { tell: true, record: true });
+    }
+    this.#close(source);
+  }
+  #close(source) {
+    if (this.#sources.get(source.key) === source) {
+      this.#sources.delete(source.key);
+      source.watcher.close();
+    }
+  }
+  // tell: the frame gets an 'ended' change. record: onEnd is called.
+  #end(watch, reason, { tell = false, record: record2 = false } = {}) {
+    if (!this.#watches.delete(watch.id)) {
+      return;
+    }
+    const { frame, source } = watch;
+    frame.watches.delete(watch);
+    source.watches.delete(watch);
+    if (source.watches.size === 0) {
+      this.#close(source);
+    }
+    if (record2) {
+      this.onEnd?.(watch, reason);
+    }
+    if (tell) {
+      frame.ended.push({ watch: watch.id, path: watch.path, kind: "ended", reason });
+      this.#schedule(frame);
+    } else if (frame.watches.size === 0 && frame.ended.length === 0) {
+      frame.call?.wake?.();
+    }
+    this.#tidy(frame);
+    this.onChange?.();
+  }
+  #idle(frame) {
+    clearTimeout(frame.idle);
+    frame.idle = void 0;
+    if (!this.#tidy(frame)) {
+      frame.idle = setTimeout(() => this.#gone(frame), this.limits.idleMs);
+    }
+  }
+  #gone(frame) {
+    for (const watch of [...frame.watches]) {
+      this.#end(watch, `The Morsel didn't ask for changes for ${this.limits.idleMs / 1e3} seconds`, { record: true });
+    }
+    this.#forget(frame);
+  }
+  // Forgets a frame with nothing to watch or tell and no call waiting. Returns whether it did.
+  #tidy(frame) {
+    if (frame.watches.size > 0 || frame.ended.length > 0 || frame.call) {
+      return false;
+    }
+    this.#forget(frame);
+    return true;
+  }
+  #forget(frame) {
+    clearTimeout(frame.timer);
+    clearTimeout(frame.idle);
+    frame.timer = void 0;
+    frame.ready = false;
+    if (this.#frames.get(frame.caller) === frame) {
+      this.#frames.delete(frame.caller);
+    }
+  }
+};
 
 // extension/web.mjs
 var import_tldts = __toESM(require_cjs(), 1);
@@ -1741,7 +2443,8 @@ async function classifyWeb({ method, url: url2, headers, body, redirectedFrom })
     details: [
       ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
       ...body !== void 0 ? ["", body] : []
-    ].join("\n")
+    ].join("\n"),
+    copy: { text: target.href, what: "URL" }
   };
   const block = (reason) => ({ verdict: "block", reason, display, scopes: [] });
   if (target.protocol !== "http:" && target.protocol !== "https:") {
@@ -1761,9 +2464,9 @@ async function classifyWeb({ method, url: url2, headers, body, redirectedFrom })
       throw new Error(`Couldn't find ${host} (${error62.code ?? error62.message}).`);
     }
   }
-  const inside = addresses.find(({ address, family }) => PRIVATE_ADDRESSES.check(address, family === 6 ? "ipv6" : "ipv4"));
-  if (inside) {
-    const address = inside.address === host ? "" : ` (${inside.address})`;
+  const inside2 = addresses.find(({ address, family }) => PRIVATE_ADDRESSES.check(address, family === 6 ? "ipv6" : "ipv4"));
+  if (inside2) {
+    const address = inside2.address === host ? "" : ` (${inside2.address})`;
     return block(`${host} is on this computer or a private network${address}`);
   }
   const checked = { url: target.href, addresses };
@@ -1777,7 +2480,7 @@ async function classifyWeb({ method, url: url2, headers, body, redirectedFrom })
     checked,
     scopes: [
       { key: `url:${method} ${target.href}`, label: `${method} requests to ${target.href}` },
-      { key: `origin:${target.origin}`, label: `Any request to ${target.origin}` },
+      { key: `origin:${target.origin}`, label: `Any request to ${target.origin}`, default: true },
       ...site ? [{ key: `site:${site}`, label: `Any https request to ${site} and its subdomains` }] : []
     ]
   };
@@ -1828,59 +2531,9 @@ function sendWeb({ method, headers, body }, { url: url2, addresses }, signal, ti
   });
 }
 
-// extension/workspaces.mjs
-import { readFile as readFile4, realpath, stat as stat3 } from "node:fs/promises";
-import os from "node:os";
-import path4 from "node:path";
-var NO_WORKSPACE = "none";
-async function workspaceOf(folder, { home = os.homedir() } = {}) {
-  const cwd = path4.resolve(withoutLongPathPrefix(String(folder)));
-  if (isWithin(cwd, path4.join(home, ".copilot", "chats"))) {
-    return { key: NO_WORKSPACE, label: "No workspace" };
-  }
-  const common = await gitCommonDir(cwd);
-  if (common) {
-    return { key: `git:${keyOf(common)}`, label: await asOnDisk(path4.basename(common) === ".git" ? path4.dirname(common) : common) };
-  }
-  return { key: `folder:${keyOf(cwd)}`, label: await asOnDisk(cwd) };
-}
-var asOnDisk = (folder) => realpath(folder).catch(() => folder);
-async function gitCommonDir(cwd) {
-  for (let dir = cwd; ; dir = path4.dirname(dir)) {
-    const dotGit = path4.join(dir, ".git");
-    const info = await stat3(dotGit).catch(() => void 0);
-    if (info?.isDirectory()) {
-      return sharedFolder(dotGit);
-    }
-    if (info?.isFile()) {
-      const linked = /^gitdir:\s*(.+?)\s*$/m.exec(await readFile4(dotGit, "utf8").catch(() => ""))?.[1];
-      if (linked) {
-        return sharedFolder(path4.resolve(dir, withoutLongPathPrefix(linked)));
-      }
-    }
-    if (path4.dirname(dir) === dir) {
-      return void 0;
-    }
-  }
-}
-async function sharedFolder(gitDir) {
-  const common = (await readFile4(path4.join(gitDir, "commondir"), "utf8").catch(() => "")).trim();
-  return common ? path4.resolve(gitDir, common) : gitDir;
-}
-function withoutLongPathPrefix(folder) {
-  return folder.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-}
-function keyOf(folder) {
-  const key = path4.resolve(folder).replace(/\\/g, "/").replace(/\/+$/, "");
-  return process.platform === "win32" ? key.toLowerCase() : key;
-}
-function isWithin(folder, parent) {
-  return keyOf(folder).startsWith(`${keyOf(parent)}/`);
-}
-
 // src/server.js
 import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { readFile as readFile5 } from "node:fs/promises";
+import { readFile as readFile6 } from "node:fs/promises";
 import http2 from "node:http";
 
 // node_modules/@modelcontextprotocol/server/dist/chunk-vYduTEsO.mjs
@@ -2757,10 +3410,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path6) {
-  if (!path6)
+function getElementAtPath(obj, path9) {
+  if (!path9)
     return obj;
-  return path6.reduce((acc, key) => acc?.[key], obj);
+  return path9.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -3100,11 +3753,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path6, issues) {
+function prefixIssues(path9, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path6);
+    iss.path.unshift(path9);
     return iss;
   });
 }
@@ -3566,16 +4219,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path6 = []) => {
+  const processError = (error63, path9 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path9, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else {
-        const fullpath = [...path6, ...issue2.path];
+        const fullpath = [...path9, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -3614,17 +4267,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path6 = []) => {
+  const processError = (error63, path9 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path9, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path9, ...issue2.path]);
       } else {
-        const fullpath = [...path6, ...issue2.path];
+        const fullpath = [...path9, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -3663,8 +4316,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path6 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path6) {
+  const path9 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path9) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -4248,10 +4901,10 @@ var $ZodCheckSizeEquals = /* @__PURE__ */ $constructor("$ZodCheckSizeEquals", (i
     const size = input2.size;
     if (size === def.size)
       return;
-    const tooBig = size > def.size;
+    const tooBig2 = size > def.size;
     payload.issues.push({
       origin: getSizableOrigin(input2),
-      ...tooBig ? { code: "too_big", maximum: def.size } : { code: "too_small", minimum: def.size },
+      ...tooBig2 ? { code: "too_big", maximum: def.size } : { code: "too_small", minimum: def.size },
       inclusive: true,
       exact: true,
       input: payload.value,
@@ -4315,10 +4968,10 @@ var $ZodCheckLengthEquals = /* @__PURE__ */ $constructor("$ZodCheckLengthEquals"
     if (length === def.length)
       return;
     const origin = getLengthableOrigin(input2);
-    const tooBig = length > def.length;
+    const tooBig2 = length > def.length;
     payload.issues.push({
       origin,
-      ...tooBig ? { code: "too_big", maximum: def.length } : { code: "too_small", minimum: def.length },
+      ...tooBig2 ? { code: "too_big", maximum: def.length } : { code: "too_small", minimum: def.length },
       inclusive: true,
       exact: true,
       input: payload.value,
@@ -7156,7 +7809,7 @@ function bucketFor(state, inst) {
   return bucket;
 }
 var handoff;
-var open = [];
+var open2 = [];
 var memo = {
   alloc(_inst, payload, empty) {
     const bucket = handoff;
@@ -7165,7 +7818,7 @@ var memo = {
     handoff = void 0;
     const entry = { value: empty, issues: null };
     bucket.set(payload.value, entry);
-    open.push(entry);
+    open2.push(entry);
     return empty;
   },
   guard(inst) {
@@ -7236,10 +7889,10 @@ var memo = {
           return payload;
         }
         handoff = bucket;
-        const depth = open.length;
+        const depth = open2.length;
         const result = base(payload, ctx);
         handoff = void 0;
-        const entry = open.length > depth ? open.pop() : void 0;
+        const entry = open2.length > depth ? open2.pop() : void 0;
         if (result instanceof Promise) {
           return result.then((r) => {
             if (entry)
@@ -20802,13 +21455,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path6 = ref.slice(1).split("/").filter(Boolean);
-  if (path6.length === 0) {
+  const path9 = ref.slice(1).split("/").filter(Boolean);
+  if (path9.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path6[0] === defsKey) {
-    const key = path6[1] === void 0 ? void 0 : decodeJSONPointerSegment(path6[1]);
+  if (path9[0] === defsKey) {
+    const key = path9[1] === void 0 ? void 0 : decodeJSONPointerSegment(path9[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -22801,21 +23454,21 @@ function requiredClientCapabilitiesForInputRequest(entry) {
   }
 }
 function missingClientCapabilities(required2, declared) {
-  const missing = {};
+  const missing2 = {};
   for (const [capability, requirement] of Object.entries(required2)) {
     if (requirement === void 0) continue;
     const declaredValue = declared === void 0 ? void 0 : declared[capability];
     if (declaredValue === void 0) {
-      missing[capability] = requirement;
+      missing2[capability] = requirement;
       continue;
     }
     if (isPlainObject$7(requirement) && isPlainObject$7(declaredValue)) {
       const missingMembers = {};
       for (const [member, memberRequirement] of Object.entries(requirement)) if (memberRequirement !== void 0 && declaredValue[member] === void 0 && !isImpliedCapabilityMember(capability, member, declaredValue)) missingMembers[member] = memberRequirement;
-      if (Object.keys(missingMembers).length > 0) missing[capability] = missingMembers;
+      if (Object.keys(missingMembers).length > 0) missing2[capability] = missingMembers;
     }
   }
-  return Object.keys(missing).length > 0 ? missing : void 0;
+  return Object.keys(missing2).length > 0 ? missing2 : void 0;
 }
 var FIRST_MODERN_PROTOCOL_VERSION = "2026-07-28";
 var SUPPORTED_MODERN_PROTOCOL_VERSIONS = [FIRST_MODERN_PROTOCOL_VERSION];
@@ -25264,9 +25917,9 @@ var rev2026Codec = {
     });
     const parsed = buildSchemas2026().RequestMetaEnvelopeSchema.safeParse(meta3);
     if (!parsed.success) for (const issue2 of parsed.error.issues) {
-      const path6 = issue2.path.map(String);
-      const key = path6.length > 0 ? path6.join(".") : "_meta";
-      if (path6.length === 1 && issues.some((existing) => existing.key === key && existing.problem === "missing")) continue;
+      const path9 = issue2.path.map(String);
+      const key = path9.length > 0 ? path9.join(".") : "_meta";
+      if (path9.length === 1 && issues.some((existing) => existing.key === key && existing.problem === "missing")) continue;
       issues.push({
         key,
         problem: issue2.message
@@ -25595,17 +26248,17 @@ function scanXMcpHeaderDeclarations(inputSchema) {
   const declarations = [];
   const seenLower = /* @__PURE__ */ new Map();
   let numberFault;
-  const visit2 = (node2, path6, reachable) => {
+  const visit2 = (node2, path9, reachable) => {
     if (node2 === null || typeof node2 !== "object") return void 0;
     const schema = node2;
     if (X_MCP_HEADER_KEY in schema) {
-      if (!reachable || path6.length === 0) return `${pathName(path6)}: x-mcp-header is only permitted on properties statically reachable via a chain of 'properties' keys (not under items, additionalProperties, oneOf/anyOf/allOf/not, if/then/else, or $ref)`;
+      if (!reachable || path9.length === 0) return `${pathName(path9)}: x-mcp-header is only permitted on properties statically reachable via a chain of 'properties' keys (not under items, additionalProperties, oneOf/anyOf/allOf/not, if/then/else, or $ref)`;
       const raw = schema[X_MCP_HEADER_KEY];
-      if (typeof raw !== "string" || raw.length === 0) return `${pathName(path6)}: x-mcp-header MUST be a non-empty string`;
-      if (!RFC9110_TOKEN.test(raw)) return `${pathName(path6)}: x-mcp-header '${raw}' is not a valid RFC 9110 token (no spaces, control characters or HTTP delimiters)`;
+      if (typeof raw !== "string" || raw.length === 0) return `${pathName(path9)}: x-mcp-header MUST be a non-empty string`;
+      if (!RFC9110_TOKEN.test(raw)) return `${pathName(path9)}: x-mcp-header '${raw}' is not a valid RFC 9110 token (no spaces, control characters or HTTP delimiters)`;
       const type = typeof schema.type === "string" ? schema.type : void 0;
       if (type === void 0 || !PERMITTED_X_MCP_HEADER_TYPES.has(type)) {
-        const fault$1 = `${pathName(path6)}: x-mcp-header is only permitted on primitive-typed properties (string, integer, boolean); got ${type ?? "<none>"}`;
+        const fault$1 = `${pathName(path9)}: x-mcp-header is only permitted on primitive-typed properties (string, integer, boolean); got ${type ?? "<none>"}`;
         if (type !== "number") return fault$1;
         numberFault ??= fault$1;
       }
@@ -25614,14 +26267,14 @@ function scanXMcpHeaderDeclarations(inputSchema) {
       if (prior !== void 0) return `x-mcp-header '${raw}' is not case-insensitively unique (also declared as '${prior}')`;
       seenLower.set(lower, raw);
       declarations.push({
-        path: path6,
+        path: path9,
         headerName: raw,
         type
       });
     }
     const properties = schema.properties;
     if (properties !== null && typeof properties === "object") for (const [key, child] of Object.entries(properties)) {
-      const fault$1 = visit2(child, [...path6, key], reachable);
+      const fault$1 = visit2(child, [...path9, key], reachable);
       if (fault$1 !== void 0) return fault$1;
     }
     for (const k of NON_REACHABLE_SUBSCHEMA_KEYWORDS) {
@@ -25629,7 +26282,7 @@ function scanXMcpHeaderDeclarations(inputSchema) {
       if (sub === void 0) continue;
       const branches = Array.isArray(sub) ? sub : sub !== null && typeof sub === "object" && OBJECT_VALUED_SUBSCHEMA_KEYWORDS.has(k) ? Object.values(sub) : [sub];
       for (const branch of branches) {
-        const fault$1 = visit2(branch, [...path6, `<${k}>`], false);
+        const fault$1 = visit2(branch, [...path9, `<${k}>`], false);
         if (fault$1 !== void 0) return fault$1;
       }
     }
@@ -25674,8 +26327,8 @@ var OBJECT_VALUED_SUBSCHEMA_KEYWORDS = /* @__PURE__ */ new Set([
   "$defs",
   "definitions"
 ]);
-function pathName(path6) {
-  return path6.length === 0 ? "<root>" : path6.join(".");
+function pathName(path9) {
+  return path9.length === 0 ? "<root>" : path9.join(".");
 }
 var BASE64_SENTINEL_PREFIX = "=?base64?";
 var BASE64_SENTINEL_SUFFIX = "?=";
@@ -25706,9 +26359,9 @@ function decodeMcpParamValue(value) {
     return;
   }
 }
-function valueAtPath(root, path6) {
+function valueAtPath(root, path9) {
   let node2 = root;
-  for (const key of path6) {
+  for (const key of path9) {
     if (node2 === null || typeof node2 !== "object") return void 0;
     node2 = node2[key];
   }
@@ -25963,8 +26616,8 @@ function classifyRequestBody(request, body) {
   if (headerNamesModern) {
     const meta3 = requestMetaOf(params);
     const missingFromEnvelope = validateEnvelopeMeta(meta3 ?? {}).filter((issue2) => issue2.problem === "missing").map((issue2) => issue2.key);
-    const missing = meta3 === void 0 ? ["_meta"] : missingFromEnvelope.length > 0 ? missingFromEnvelope : [PROTOCOL_VERSION_META_KEY];
-    return rejection("envelope", "modern-header-without-claim", 400, new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid params: the MCP-Protocol-Version header names protocol revision ${headerVersion}, but the request is missing the required per-request envelope key(s): ${missing.join(", ")}`, { envelope: { missing } }), true);
+    const missing2 = meta3 === void 0 ? ["_meta"] : missingFromEnvelope.length > 0 ? missingFromEnvelope : [PROTOCOL_VERSION_META_KEY];
+    return rejection("envelope", "modern-header-without-claim", 400, new ProtocolError(ProtocolErrorCode.InvalidParams, `Invalid params: the MCP-Protocol-Version header names protocol revision ${headerVersion}, but the request is missing the required per-request envelope key(s): ${missing2.join(", ")}`, { envelope: { missing: missing2 } }), true);
   }
   return {
     kind: "legacy",
@@ -26220,7 +26873,7 @@ var PROPERTY_KEYS_BY_TYPE = {
   array: shapeKeys([UntitledMultiSelectEnumSchemaSchema, TitledMultiSelectEnumSchemaSchema])
 };
 var SUPPORTED_STRING_FORMATS = new Set(StringSchemaSchema.shape.format.unwrap().options);
-function walkProperty(node2, path6, vendor, unsupported) {
+function walkProperty(node2, path9, vendor, unsupported) {
   if (!isJsonObject(node2)) return node2;
   const allowedKeys = typeof node2.type === "string" && Object.hasOwn(PROPERTY_KEYS_BY_TYPE, node2.type) ? PROPERTY_KEYS_BY_TYPE[node2.type] : void 0;
   if (allowedKeys === void 0) return node2;
@@ -26228,8 +26881,8 @@ function walkProperty(node2, path6, vendor, unsupported) {
   for (const [key, value] of Object.entries(node2)) if (allowedKeys.has(key) || isAnnotationOnlyJsonSchemaKeyword(key)) pruned[key] = value;
   else if (key === "pattern" && node2.type === "string" && typeof node2.format === "string") {
     if (!SUPPORTED_STRING_FORMATS.has(node2.format)) pruned[key] = value;
-    else if (typeof value !== "string" || !isLibraryFormatPattern(node2.format, value, vendor)) unsupported.push(`${path6}.${key}`);
-  } else unsupported.push(`${path6}.${key}`);
+    else if (typeof value !== "string" || !isLibraryFormatPattern(node2.format, value, vendor)) unsupported.push(`${path9}.${key}`);
+  } else unsupported.push(`${path9}.${key}`);
   return pruned;
 }
 function walkRequestedSchema(converted, vendor) {
@@ -26246,11 +26899,11 @@ function describeUnsupportedProperties(pruned, fallback) {
   const offenders = Object.entries(pruned.properties).filter(([, node2]) => !parseSchema(PrimitiveSchemaDefinitionSchema, node2).success).map(([name]) => `properties.${name}`);
   return offenders.length > 0 ? offenders.join(", ") : fallback;
 }
-function findDroppedConstraintPaths(original, parsed, path6 = "") {
-  if (Array.isArray(original) && Array.isArray(parsed)) return original.flatMap((item, index) => findDroppedConstraintPaths(item, parsed[index], `${path6}[${index}]`));
+function findDroppedConstraintPaths(original, parsed, path9 = "") {
+  if (Array.isArray(original) && Array.isArray(parsed)) return original.flatMap((item, index) => findDroppedConstraintPaths(item, parsed[index], `${path9}[${index}]`));
   if (!isJsonObject(original) || !isJsonObject(parsed)) return [];
   return Object.entries(original).flatMap(([key, value]) => {
-    const childPath = path6 ? `${path6}.${key}` : key;
+    const childPath = path9 ? `${path9}.${key}` : key;
     if (!Object.prototype.hasOwnProperty.call(parsed, key)) return isAnnotationOnlyJsonSchemaKeyword(key) ? [] : [childPath];
     return findDroppedConstraintPaths(value, parsed[key], childPath);
   });
@@ -29245,12 +29898,12 @@ var require_code = /* @__PURE__ */ __commonJSMin(((exports) => {
     });
   }
   exports.checkReportMissingProp = checkReportMissingProp;
-  function checkMissingProp({ gen, data, it: { opts } }, properties, missing) {
-    return (0, codegen_1.or)(...properties.map((prop) => (0, codegen_1.and)(noPropertyInData(gen, data, prop, opts.ownProperties), (0, codegen_1._)`${missing} = ${prop}`)));
+  function checkMissingProp({ gen, data, it: { opts } }, properties, missing2) {
+    return (0, codegen_1.or)(...properties.map((prop) => (0, codegen_1.and)(noPropertyInData(gen, data, prop, opts.ownProperties), (0, codegen_1._)`${missing2} = ${prop}`)));
   }
   exports.checkMissingProp = checkMissingProp;
-  function reportMissingProp(cxt, missing) {
-    cxt.setParams({ missingProperty: missing }, true);
+  function reportMissingProp(cxt, missing2) {
+    cxt.setParams({ missingProperty: missing2 }, true);
     cxt.error();
   }
   exports.reportMissingProp = reportMissingProp;
@@ -30569,8 +31222,8 @@ var require_utils = /* @__PURE__ */ __commonJSMin(((exports, module) => {
     for (let i = 0; i < str.length; i++) if (str[i] === token) ind++;
     return ind;
   }
-  function removeDotSegments(path6) {
-    let input2 = path6;
+  function removeDotSegments(path9) {
+    let input2 = path9;
     const output2 = [];
     let nextSlash = -1;
     let len = 0;
@@ -30908,8 +31561,8 @@ var require_schemes = /* @__PURE__ */ __commonJSMin(((exports, module) => {
     }
     if (wsComponent.resourceName) {
       const queryIndex = wsComponent.resourceName.indexOf("?");
-      const path6 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-      wsComponent.path = path6 && path6 !== "/" ? path6 : void 0;
+      const path9 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+      wsComponent.path = path9 && path9 !== "/" ? path9 : void 0;
       wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
       wsComponent.resourceName = void 0;
     }
@@ -32219,14 +32872,14 @@ var require_required = /* @__PURE__ */ __commonJSMin(((exports) => {
         else for (const prop of schema) (0, code_1.checkReportMissingProp)(cxt, prop);
       }
       function exitOnErrorMode() {
-        const missing = gen.let("missing");
+        const missing2 = gen.let("missing");
         if (useLoop || $data) {
           const valid = gen.let("valid", true);
-          cxt.block$data(valid, () => loopUntilMissing(missing, valid));
+          cxt.block$data(valid, () => loopUntilMissing(missing2, valid));
           cxt.ok(valid);
         } else {
-          gen.if((0, code_1.checkMissingProp)(cxt, schema, missing));
-          (0, code_1.reportMissingProp)(cxt, missing);
+          gen.if((0, code_1.checkMissingProp)(cxt, schema, missing2));
+          (0, code_1.reportMissingProp)(cxt, missing2);
           gen.else();
         }
       }
@@ -32236,10 +32889,10 @@ var require_required = /* @__PURE__ */ __commonJSMin(((exports) => {
           gen.if((0, code_1.noPropertyInData)(gen, data, prop, opts.ownProperties), () => cxt.error());
         });
       }
-      function loopUntilMissing(missing, valid) {
-        cxt.setParams({ missingProperty: missing });
-        gen.forOf(missing, schemaCode, () => {
-          gen.assign(valid, (0, code_1.propertyInData)(gen, data, missing, opts.ownProperties));
+      function loopUntilMissing(missing2, valid) {
+        cxt.setParams({ missingProperty: missing2 });
+        gen.forOf(missing2, schemaCode, () => {
+          gen.assign(valid, (0, code_1.propertyInData)(gen, data, missing2, opts.ownProperties));
           gen.if((0, codegen_1.not)(valid), () => {
             cxt.error();
             gen.break();
@@ -32698,7 +33351,7 @@ var require_dependencies = /* @__PURE__ */ __commonJSMin(((exports) => {
   function validatePropertyDeps(cxt, propertyDeps = cxt.schema) {
     const { gen, data, it } = cxt;
     if (Object.keys(propertyDeps).length === 0) return;
-    const missing = gen.let("missing");
+    const missing2 = gen.let("missing");
     for (const prop in propertyDeps) {
       const deps = propertyDeps[prop];
       if (deps.length === 0) continue;
@@ -32712,8 +33365,8 @@ var require_dependencies = /* @__PURE__ */ __commonJSMin(((exports) => {
         for (const depProp of deps) (0, code_1.checkReportMissingProp)(cxt, depProp);
       });
       else {
-        gen.if((0, codegen_1._)`${hasProperty} && (${(0, code_1.checkMissingProp)(cxt, deps, missing)})`);
-        (0, code_1.reportMissingProp)(cxt, missing);
+        gen.if((0, codegen_1._)`${hasProperty} && (${(0, code_1.checkMissingProp)(cxt, deps, missing2)})`);
+        (0, code_1.reportMissingProp)(cxt, missing2);
         gen.else();
       }
     }
@@ -35379,8 +36032,8 @@ function protectedResourceMetadataPath(resourceServerUrl) {
   const rsPath = stripTrailingSlash(resourceServerUrl.pathname);
   return `/.well-known/oauth-protected-resource${rsPath === "/" ? "" : rsPath}`;
 }
-function stripTrailingSlash(path6) {
-  return path6.length > 1 && path6.endsWith("/") ? path6.slice(0, -1) : path6;
+function stripTrailingSlash(path9) {
+  return path9.length > 1 && path9.endsWith("/") ? path9.slice(0, -1) : path9;
 }
 function supportsScopeChallengeResolver(transport) {
   return typeof transport === "object" && transport !== null && "setScopeChallengeResolver" in transport && typeof transport.setScopeChallengeResolver === "function";
@@ -35551,8 +36204,8 @@ var INPUT_REQUIRED_CAPABLE_METHODS = /* @__PURE__ */ new Set([
 var writeClientIdentity;
 var installDiscoverHandler;
 var readServerIdentity;
-function seedClientIdentityFromEnvelope(server, identity) {
-  writeClientIdentity(server, identity);
+function seedClientIdentityFromEnvelope(server, identity2) {
+  writeClientIdentity(server, identity2);
 }
 function installModernOnlyHandlers(server, servedModernVersions) {
   installDiscoverHandler(server, servedModernVersions);
@@ -35564,13 +36217,13 @@ var Server = class extends Protocol {
   _clientCapabilities;
   _clientVersion;
   static {
-    writeClientIdentity = (server, identity) => {
-      if (identity.clientCapabilities !== void 0) server._clientCapabilities = identity.clientCapabilities;
-      if (identity.clientInfo !== void 0) server._clientVersion = identity.clientInfo;
+    writeClientIdentity = (server, identity2) => {
+      if (identity2.clientCapabilities !== void 0) server._clientCapabilities = identity2.clientCapabilities;
+      if (identity2.clientInfo !== void 0) server._clientVersion = identity2.clientInfo;
     };
     installDiscoverHandler = (server, servedModernVersions) => {
-      const missing = servedModernVersions.filter((version2) => !server._supportedProtocolVersions.includes(version2));
-      if (missing.length > 0) server._supportedProtocolVersions = [...server._supportedProtocolVersions, ...missing];
+      const missing2 = servedModernVersions.filter((version2) => !server._supportedProtocolVersions.includes(version2));
+      if (missing2.length > 0) server._supportedProtocolVersions = [...server._supportedProtocolVersions, ...missing2];
       server.setRequestHandler("server/discover", () => server._ondiscover());
     };
     readServerIdentity = (server) => server._serverInfo;
@@ -35805,8 +36458,8 @@ var Server = class extends Protocol {
       const declared = this._inputRequestCapabilityView(ctx);
       for (const [key, entry] of Object.entries(inputRequests)) {
         const { embedded, required: required2 } = coerceEmbeddedInputRequest(method, key, entry);
-        const missing = missingClientCapabilities(required2, declared);
-        if (missing !== void 0) throw new MissingRequiredClientCapabilityError({ requiredCapabilities: missing }, `Cannot request input '${key}' (${embedded.method}): the request's client capabilities do not declare the required capability`);
+        const missing2 = missingClientCapabilities(required2, declared);
+        if (missing2 !== void 0) throw new MissingRequiredClientCapabilityError({ requiredCapabilities: missing2 }, `Cannot request input '${key}' (${embedded.method}): the request's client capabilities do not declare the required capability`);
       }
     }
     return result;
@@ -36987,9 +37640,9 @@ function createListenRouter(options) {
   const { bus, onerror } = options;
   const maxSubscriptions = options.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS;
   const keepAliveMs = options.keepAliveMs ?? DEFAULT_SSE_KEEP_ALIVE_MS;
-  const open2 = /* @__PURE__ */ new Set();
+  const open3 = /* @__PURE__ */ new Set();
   function serve(message, signal, capabilities, serverInfo) {
-    if (open2.size >= maxSubscriptions) {
+    if (open3.size >= maxSubscriptions) {
       onerror?.(/* @__PURE__ */ new Error(`subscriptions/listen refused: subscription limit reached (${maxSubscriptions})`));
       return jsonRpcError(message.id, -32603, "Subscription limit reached");
     }
@@ -37045,7 +37698,7 @@ data: ${JSON.stringify({
       }
       if (keepAliveTimer !== void 0) clearInterval(keepAliveTimer);
       abortCleanup?.();
-      open2.delete(teardown);
+      open3.delete(teardown);
       try {
         controller.close();
       } catch {
@@ -37069,7 +37722,7 @@ data: ${JSON.stringify({
           writeNotification(note.method, note.params);
         });
         keepAliveTimer = armSseKeepAlive(keepAliveMs, () => writeFrame(": keepalive\n\n"));
-        open2.add(teardown);
+        open3.add(teardown);
       },
       cancel() {
         teardown(false);
@@ -37094,10 +37747,10 @@ data: ${JSON.stringify({
   return {
     serve,
     closeAll() {
-      for (const teardown of open2) teardown(true);
+      for (const teardown of open3) teardown(true);
     },
     get openCount() {
-      return open2.size;
+      return open3.size;
     }
   };
 }
@@ -38011,9 +38664,9 @@ function createMcpHandler(factory, options = {}) {
     if (route.messageKind === "request") {
       const required2 = requiredClientCapabilitiesForRequest(route.message.method);
       if (required2 !== void 0) {
-        const missing = missingClientCapabilities(required2, declaredClientCapabilities);
-        if (missing !== void 0) {
-          const error62 = new MissingRequiredClientCapabilityError({ requiredCapabilities: missing });
+        const missing2 = missingClientCapabilities(required2, declaredClientCapabilities);
+        if (missing2 !== void 0) {
+          const error62 = new MissingRequiredClientCapabilityError({ requiredCapabilities: missing2 });
           reportError(error62);
           return jsonRpcErrorResponse(httpStatusForErrorCode(error62.code, "ladder"), error62.code, error62.message, error62.data, route.message.id);
         }
@@ -39176,7 +39829,7 @@ function G(B, Q, F, V, q) {
 var MORSEL_URI = "ui://morsel/{morsel}";
 var SHOW_PREFIX2 = "show_morsel_";
 var PAGE_MORSEL = "/* morsel */ null";
-var shellHtml = await readFile5(new URL("./shell.html", import.meta.url), "utf8");
+var shellHtml = await readFile6(new URL("./shell.html", import.meta.url), "utf8");
 var description = `Create a Morsel: a small, live, interactive mini-app shown inline in the chat response, such as a countdown timer, clock, stopwatch, counter, calculator, chart, or status panel.
 
 Use this whenever the user asks to show, display, build, or render a small widget, timer, or visual in the chat. Write the whole Morsel as one complete, self-contained HTML document and pass it as \`html\`, with a short \`title\`.
@@ -39184,7 +39837,7 @@ Use this whenever the user asks to show, display, build, or render a small widge
 This tool stores the Morsel and adds a tool named show_morsel_<ID> that shows it. The Morsel isn't visible until you call that tool, so call it right after this one.
 
 Rules for the HTML:
-- Put all CSS and JavaScript inline in <style> and <script> tags. Don't load anything from a URL directly (scripts, stylesheets, fonts, images, fetch, XMLHttpRequest, WebSocket); the frame blocks it. Get data with morsel.fetch (see below).
+- Put all CSS and JavaScript inline in <style> and <script> tags. Don't load anything from a URL directly (scripts, stylesheets, fonts, images, fetch, XMLHttpRequest, WebSocket); the frame blocks it. Get data with morsel.fetch or morsel.files (see below).
 - Scripts run after the markup is already on the page. Run setup code directly instead of waiting for DOMContentLoaded or load, and don't use document.write.
 - It sits inside a chat bubble: keep it compact (ideally under 400px tall), use a fluid width, and add your own padding (the page has none).
 - Match the editor theme with these CSS variables: --color-text-primary, --color-text-secondary, --color-background-primary, --color-background-secondary, --color-border-primary, --color-text-success, --color-text-danger, --color-text-warning, --color-text-info, --font-sans, --font-mono, --border-radius-md. Leave the page background transparent.
@@ -39192,7 +39845,14 @@ Rules for the HTML:
 - Use ordinary <a href="https://..."> links to open web pages. The shell sends link clicks to the chat host to open in the browser, subject to its approval; don't use window.open.
 - The Morsel runs in a sandboxed frame with its own origin, so browser storage (localStorage, sessionStorage, IndexedDB, cookies) isn't available. Keep state in variables.
 
+Morsel ships these libraries, so a Morsel can use them without including their code. Put an empty <script data-morsel-library="NAME"></script> where the library should load, before the scripts that use it, and Morsel puts the library there when the Morsel is shown. Any other name is refused.
+${Object.entries(LIBRARIES).map(([name, { about: about2 }]) => `- ${name}: ${about2}`).join("\n")}
+
 To get data from the web, the Morsel's script calls \`await morsel.fetch(url, options)\` instead of fetch. It takes an absolute http or https URL and the usual fetch options method, headers and body (text only; use JSON.stringify for JSON), and resolves with a standard Response (ok, status, headers, text(), json(), blob()). The request is sent from the user's machine, so CORS doesn't apply, and no cookies or sign-ins are added. The user approves requests in a prompt shown in the Morsel, above its content, either once or from now on for a URL, origin or site; each redirect is checked like a new request. A bar below the Morsel lets the user see its approvals and a trace of its requests. Requests to this computer or a private network are always blocked. Plain http requests must be approved every time, so prefer https. morsel.fetch rejects with an Error when a request is blocked, denied or not answered. So make requests only when the Morsel loads or when the user acts, repeat them on a timer only when the user asks for live or refreshing data, and show loading and error states. To find out what happened to a Morsel's requests, call morsel_activity.
+
+To read the user's files, the Morsel's script calls \`await morsel.files.read(path)\`, which resolves with a standard File (name, type, size, lastModified, text(), arrayBuffer()) that also has \`path\`, the full path it read, or \`await morsel.files.list(path)\`, which resolves with the folder's entries as { name, kind, size, modified } objects, where kind is 'file', 'folder', 'link' or 'other', and modified is in milliseconds since 1970. A relative path is in the chat's folder, and one that starts with ~ is in the user's home folder. Morsels can't write files. The user approves each read or listing in the Morsel's prompt, either once or from now on for the file, its folder or the chat's project folder. Reads in places that hold credentials or the chat host's own data, such as ~/.ssh and ~/.copilot, must be approved every time; files on other computers, devices and system files are always blocked; files over 25 MB and folders with over 10,000 entries are refused. Both reject with an Error when a read is blocked, denied, not answered or fails, so read files only when the Morsel loads or when the user acts, and show loading and error states.
+
+To follow changes instead of reading again on a timer, call \`const stop = await morsel.files.watch(path, changes => ...)\` with a file, or a folder to watch it and its subfolders. It's approved like a read, but a folder only for the folder and its subfolders, and places that hold credentials or the chat host's data can't be watched. The function gets arrays of { path, kind }, where kind is 'added' (created or replaced), 'changed', 'removed', 'overflow' (too many changes to list: look again at everything) or 'ended' (the watch stopped, with a reason, for example because the folder was removed, the approval revoked or the user stopped it). Treat changes as a cue to read or list again. Changes come at most once a second, only while the Morsel runs; a Morsel can watch 32 files and folders at once. Call stop() when done.
 
 The result gives the Morsel's ID. To change a Morsel, call update_morsel with its ID rather than creating a new Morsel. A Morsel appears only once in its chat, and the user may pin it in a side view: its show tool refuses to show it again, and the user sees each update where the Morsel is. So in replies, name the Morsel rather than saying it's above or below. If its show tool isn't available, for example after the chat was reopened, call this tool with only \`morsel\` set to the ID to add it back.
 
@@ -39412,10 +40072,58 @@ ${html}` }] };
   );
   j(
     server,
+    "morsel_files",
+    {
+      title: "Read a file or list a folder for a Morsel",
+      description: "Used only by Morsels: reads one file (path, name, size, modified, type, base64 body), lists one folder (path, entries) or starts watching a file or folder (watch, path, kind) if it is allowed, and returns the result as JSON.",
+      inputSchema: external_exports.object({
+        action: external_exports.enum(["read", "list", "watch"]).describe("Read a file, list a folder, or watch a file or folder for changes."),
+        path: external_exports.string().describe("Path of the file or folder. A relative path is in the chat's folder, and ~ is the user's home folder."),
+        from: external_exports.object({
+          morsel: external_exports.string().optional().describe("ID of the Morsel sending the request."),
+          title: external_exports.string().optional().describe("Title of the Morsel sending the request.")
+        }).optional().describe("Which Morsel is sending the request."),
+        caller: external_exports.string().optional().describe("ID of the Morsel frame sending the request, which shows its prompt if it needs an answer.")
+      }),
+      _meta: { ui: { visibility: ["app"] } }
+    },
+    async (request, ctx) => {
+      try {
+        const response = await ask({ op: "files", ...request }, ctx.mcpReq.signal);
+        return { content: [{ type: "text", text: JSON.stringify(response) }] };
+      } catch (error62) {
+        return failed(error62.message);
+      }
+    }
+  );
+  j(
+    server,
+    "morsel_file_changes",
+    {
+      title: "Get file changes for a Morsel",
+      description: "Used only by Morsels: returns, as JSON, what changed in the files and folders one Morsel frame watches (changes, each with watch, path and kind) and how many watches it has (watching). With `wait`, waits up to 50 seconds for changes. With `stop`, stops those watches instead.",
+      inputSchema: external_exports.object({
+        caller: external_exports.string().describe("ID of the Morsel frame."),
+        wait: external_exports.boolean().optional().describe("Wait for changes."),
+        stop: external_exports.union([external_exports.literal("all"), external_exports.array(external_exports.string())]).optional().describe('IDs of watches to stop, or "all".')
+      }),
+      _meta: { ui: { visibility: ["app"] } }
+    },
+    async ({ caller, wait, stop }, ctx) => {
+      try {
+        const latest = await ask({ op: "file-changes", caller, stop, wait: wait === true }, ctx.mcpReq.signal);
+        return { content: [{ type: "text", text: JSON.stringify(latest) }] };
+      } catch (error62) {
+        return failed(error62.message);
+      }
+    }
+  );
+  j(
+    server,
     "morsel_watch",
     {
       title: "Get what a Morsel page shows",
-      description: "Used only by Morsels: returns, as JSON, the prompts that requests from one Morsel frame are waiting on, the Morsel's recent activity in this chat, the remembered approvals that apply to it, and a version. With `version` and `wait`, waits up to 50 seconds for a change from that version.",
+      description: "Used only by Morsels: returns, as JSON, the prompts that requests from one Morsel frame are waiting on, the Morsel's recent activity in this chat, the remembered approvals that apply to it, the files and folders it watches, and a version. With `version` and `wait`, waits up to 50 seconds for a change from that version.",
       inputSchema: external_exports.object({
         caller: external_exports.string().describe("ID of the Morsel frame."),
         morsel: external_exports.string().optional().describe("ID of the Morsel, if it has one."),
@@ -39480,6 +40188,28 @@ ${html}` }] };
   );
   j(
     server,
+    "morsel_stop_watch",
+    {
+      title: "Stop a Morsel's file watch",
+      description: "Used only by Morsels: stops one of a Morsel's own file watches. The Morsel is told the watch ended.",
+      inputSchema: external_exports.object({
+        caller: external_exports.string().describe("ID of the Morsel frame."),
+        morsel: external_exports.string().optional().describe("ID of the Morsel, if it has one."),
+        watch: external_exports.string().describe("ID of the watch, from morsel_watch.")
+      }),
+      _meta: { ui: { visibility: ["app"] } }
+    },
+    async ({ caller, morsel, watch }, ctx) => {
+      try {
+        await ask({ op: "stop-watch", caller, morsel, watch }, ctx.mcpReq.signal);
+        return { content: [{ type: "text", text: "Stopped." }] };
+      } catch (error62) {
+        return failed(error62.message);
+      }
+    }
+  );
+  j(
+    server,
     "morsel_thumbnail",
     {
       title: "Save a picture of a Morsel",
@@ -39505,7 +40235,7 @@ ${html}` }] };
     "morsel_activity",
     {
       title: "Get Morsel activity",
-      description: "Returns this chat's recent Morsel activity as JSON, newest last: Morsels shown and updated, each web request a Morsel made (what, status, what allowed or refused it, HTTP status, size, time taken, error), and approvals remembered or revoked. Pass `morsel` for one Morsel's activity. Use it to find out why a Morsel's request failed, was blocked or denied, or is waiting for approval. It's kept in memory and cleared when the chat's extensions restart.",
+      description: "Returns this chat's recent Morsel activity as JSON, newest last: Morsels shown and updated, each web request and file read a Morsel made (what, status, what allowed or refused it, HTTP status, size, time taken, error), and approvals remembered or revoked. Pass `morsel` for one Morsel's activity. Use it to find out why a Morsel's request failed, was blocked or denied, or is waiting for approval. It's kept in memory and cleared when the chat's extensions restart.",
       inputSchema: external_exports.object({
         morsel: external_exports.string().optional().describe("ID of a Morsel, for just its activity.")
       }),
@@ -39587,23 +40317,26 @@ async function startMorselServer({ ask, onerror = () => {
 }
 
 // extension/extension.mjs
-var here = path5.dirname(fileURLToPath(import.meta.url));
-var BUILD = JSON.parse('{"version":"0.1.6","commit":"8d6dad3","changes":false,"release":true}');
+var here = path8.dirname(fileURLToPath(import.meta.url));
+var BUILD = JSON.parse('{"version":"0.1.7","commit":"17a2d3a","changes":false,"release":true}');
 var SERVER_NAME = "morsel";
-var DATA_FOLDER = process.env.MORSEL_DATA_FOLDER || path5.join(os2.homedir(), ".copilot", "morsel");
+var DATA_FOLDER = process.env.MORSEL_DATA_FOLDER || path8.join(os3.homedir(), ".copilot", "morsel");
 var FETCH_TIMEOUT_MS = 6e4;
+var READ_TIMEOUT_MS = 6e4;
 var APPROVAL_TIMEOUT_MS = 12e4;
 var MAX_REDIRECTS = 10;
 var REDIRECT_STATUSES = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
 var grants = new GrantStore(DATA_FOLDER);
-var morsels = new MorselStore(path5.join(DATA_FOLDER, "morsels"));
-var morselList = new MorselHistory(path5.join(DATA_FOLDER, "history.json"));
+var morsels = new MorselStore(path8.join(DATA_FOLDER, "morsels"));
+var morselList = new MorselHistory(path8.join(DATA_FOLDER, "history.json"));
+var libraries = new LibraryFiles(path8.join(here, "libraries"));
 var workspaceCache;
 function currentWorkspace() {
   workspaceCache ??= (async () => {
     const session2 = await joined;
-    const folder = (await session2.rpc.workspaces.getWorkspace().catch(() => void 0))?.workspace?.cwd;
-    return workspaceOf(folder ?? process.cwd());
+    const folder = (await session2.rpc.workspaces.getWorkspace().catch(() => void 0))?.workspace?.cwd ?? process.cwd();
+    const [workspace, project] = await Promise.all([workspaceOf(folder), projectOf(folder)]);
+    return { ...workspace, folder, project };
   })();
   const found = workspaceCache;
   found.catch(() => {
@@ -39614,21 +40347,27 @@ function currentWorkspace() {
   return found;
 }
 var workspaceKey = async () => (await currentWorkspace()).key;
-var requests = new RequestManager({ grants, morsels, workspace: workspaceKey, approvalTimeoutMs: APPROVAL_TIMEOUT_MS });
+var requests = new RequestManager({ grants, morsels, workspace: workspaceKey, approvalTimeoutMs: APPROVAL_TIMEOUT_MS, watches: () => watches.list() });
+var watches = new WatchManager({
+  onEnd: (watch, reason) => requests.record({ kind: "file", morsel: watch.morsel, caller: watch.caller, what: `Watch ${watch.path}`, status: "ended", detail: reason }),
+  onChange: () => requests.changed()
+});
+var STOPPED_BY_USER = "You stopped it.";
 var titles = /* @__PURE__ */ new Map();
 var showing = /* @__PURE__ */ new Set();
 var cloneSources = /* @__PURE__ */ new Map();
 var brief = ({ id, title, version: version2 }) => ({ id, title, version: version2 });
-async function stored(id, missing) {
+async function stored(id, missing2) {
   const info = await morsels.info(id);
   if (!info) {
-    throw new Error(missing ?? `There's no stored Morsel with ID ${id}.`);
+    throw new Error(missing2 ?? `There's no stored Morsel with ID ${id}.`);
   }
   titles.set(info.id, info.title);
   return info;
 }
 async function create({ title, html }) {
   const session2 = await joined;
+  checkLibraries(html);
   const created = await morsels.create(newMorselId(), { title: String(title), html: String(html), owner: session2.sessionId, workspace: await workspaceKey() });
   titles.set(created.id, created.title);
   return brief(created);
@@ -39656,7 +40395,7 @@ A Morsel appears only once in its chat, and the user may have pinned it in a sid
 }
 async function update({ morsel, title, html, edits }) {
   const session2 = await joined;
-  const changed = await morsels.update(morsel, { title, html, edits, chat: session2.sessionId });
+  const changed = await morsels.update(morsel, { title, html, edits, chat: session2.sessionId, check: checkLibraries });
   titles.set(changed.id, changed.title);
   return brief(changed);
 }
@@ -39708,9 +40447,6 @@ async function sender(chat, from) {
   const stored2 = morsel !== void 0 && Boolean(await morsels.get(morsel).catch(() => void 0));
   return { chat, workspace: await workspaceKey(), morsel, morselTitle: titles.get(morsel) ?? claimed, stored: stored2 };
 }
-function formatBytes(count) {
-  return count < 1024 ? `${count} bytes` : `${(count / 1024).toFixed(1)} KB`;
-}
 function redirected(request, status, location) {
   const url2 = new URL(location, request.url).href;
   let { method, body, headers } = request;
@@ -39728,7 +40464,7 @@ async function morselFetch({ url: url2, method, headers, body, from, caller }, s
   const session2 = await joined;
   const claimed = await sender(session2.sessionId, from);
   const frame = typeof caller === "string" && caller ? caller : void 0;
-  const chain = randomUUID5();
+  const chain = randomUUID6();
   let request = { method: String(method || "GET").toUpperCase(), url: String(url2), headers: headers ?? {}, body };
   for (let redirects = 0; ; redirects++) {
     const current = request;
@@ -39759,14 +40495,106 @@ async function morselFetch({ url: url2, method, headers, body, from, caller }, s
     request = redirected(current, response.status, location);
   }
 }
+async function morselFiles({ action, path: given, from, caller }, signal) {
+  if (action !== "read" && action !== "list" && action !== "watch") {
+    throw new Error(`morsel.files can't ${action}.`);
+  }
+  const frame = typeof caller === "string" && caller ? caller : void 0;
+  if (action === "watch" && frame === void 0) {
+    throw new Error("morsel.files.watch needs the Morsel frame that watches.");
+  }
+  const session2 = await joined;
+  const [claimed, { folder, project }] = await Promise.all([sender(session2.sessionId, from), currentWorkspace()]);
+  const target = typeof given === "string" ? resolvePath(given, { folder }) : "";
+  const request = {
+    kind: "file",
+    action: { read: "Read", list: "List", watch: "Watch" }[action],
+    target,
+    about: `the request to ${action} ${target}`,
+    from: claimed,
+    caller: frame,
+    chain: randomUUID6()
+  };
+  let classification;
+  return requests.run(
+    request,
+    {
+      classify: async () => {
+        classification = await classifyFile({ action, path: given, folder, project });
+        if (action === "watch" && classification.checked) {
+          watches.room(frame);
+        }
+        return classification;
+      },
+      execute: async (checked, cancel, { remembered }) => {
+        if (action === "watch") {
+          const data = remembered ? { request, classification } : void 0;
+          return { result: await watches.add({ caller: frame, morsel: claimed.morsel, title: claimed.morselTitle, ...checked, data }), summary: "watching" };
+        }
+        if (action === "list") {
+          const result = await listChecked(checked, cancel, READ_TIMEOUT_MS);
+          return { result, summary: `${result.entries.length} ${result.entries.length === 1 ? "entry" : "entries"}` };
+        }
+        const { body, ...file2 } = await readChecked(checked, cancel, READ_TIMEOUT_MS);
+        return { result: { ...file2, body: body.toString("base64") }, summary: formatBytes(file2.size) };
+      }
+    },
+    signal
+  );
+}
+async function revokeApproval(id, morsel) {
+  await requests.revoke(id, morsel);
+  for (const watch of watches.list()) {
+    if (watch.data && !await requests.covered(watch.data.request, watch.data.classification)) {
+      watches.end(watch.id, "The approval that allowed it was revoked.");
+    }
+  }
+}
+function canvasWatches() {
+  return watches.list().map(({ id, morsel, title, path: watched }) => ({ id, title: titles.get(morsel) ?? title ?? "(untitled)", path: watched })).sort((a, b) => a.path.localeCompare(b.path) || a.title.localeCompare(b.title));
+}
+async function sendLibraries(morsel, html) {
+  const codes = await libraries.forPage(html);
+  for (const [name, code] of Object.entries(codes)) {
+    requests.record({
+      kind: "library",
+      morsel,
+      action: "loaded",
+      status: code === null ? "missing" : "loaded",
+      what: name,
+      summary: code === null ? void 0 : await libraries.describe(name),
+      detail: code === null ? "This version of Morsel doesn't have this library, so the Morsel can't run." : void 0
+    });
+  }
+  return codes;
+}
 async function answer(message, signal) {
   const operations = { info: ({ morsel }) => stored(morsel).then(brief), create, restore, show, update, clone: clone2, read, list: listMorsels };
   if (Object.hasOwn(operations, message.op)) {
     return operations[message.op](message);
   } else if (message.op === "version") {
-    return morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal });
+    const latest = await morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal });
+    return typeof latest?.html === "string" ? { ...latest, libraries: await sendLibraries(message.morsel, latest.html) } : latest;
   } else if (message.op === "fetch") {
     return morselFetch(message, signal);
+  } else if (message.op === "files") {
+    return morselFiles(message, signal);
+  } else if (message.op === "file-changes") {
+    const caller = String(message.caller);
+    if (message.stop !== void 0) {
+      return { changes: [], watching: watches.stop(caller, message.stop === "all" ? "all" : [].concat(message.stop).map(String)) };
+    }
+    return watches.next(caller, { wait: message.wait === true, signal });
+  } else if (message.op === "stop-watch") {
+    const morsel = typeof message.morsel === "string" && message.morsel ? message.morsel : void 0;
+    const watch = watches.list().find((each) => each.id === String(message.watch));
+    if (watch && (morsel !== void 0 ? watch.morsel !== morsel : watch.morsel !== void 0 || watch.caller !== String(message.caller))) {
+      throw new Error("Only a Morsel's own watches can be stopped from the Morsel.");
+    }
+    if (watch) {
+      watches.end(watch.id, STOPPED_BY_USER);
+    }
+    return {};
   } else if (message.op === "watch") {
     const page2 = { caller: String(message.caller), morsel: typeof message.morsel === "string" && message.morsel ? message.morsel : void 0 };
     const version2 = typeof message.version === "string" ? message.version : void 0;
@@ -39778,7 +40606,7 @@ async function answer(message, signal) {
     if (typeof message.morsel !== "string" || !message.morsel) {
       throw new Error("Only a Morsel's own approvals can be revoked from the Morsel.");
     }
-    await requests.revoke(String(message.approval), message.morsel);
+    await revokeApproval(String(message.approval), message.morsel);
     return {};
   } else if (message.op === "activity") {
     const morsel = typeof message.morsel === "string" && message.morsel ? message.morsel : void 0;
@@ -39856,7 +40684,7 @@ async function requestClone(id) {
     throw httpError(409, "It's already being cloned.");
   }
   clearTimeout(clones.get(id)?.timer);
-  const pending = { status: "cloning", turn: randomUUID5(), taken: false };
+  const pending = { status: "cloning", turn: randomUUID6(), taken: false };
   clones.set(id, pending);
   pending.timer = setTimeout(() => settleClone(id, pending, "failed", "Copilot didn't clone it within 10 minutes."), CLONE_GIVE_UP_MS);
   try {
@@ -39874,14 +40702,14 @@ async function requestClone(id) {
 var page;
 function startPage() {
   page ??= new Promise((resolve, reject) => {
-    const token = randomUUID5();
+    const token = randomUUID6();
     const server = http3.createServer(async (request, response) => {
       const route = request.url?.startsWith(`/${token}/`) ? request.url.slice(token.length + 2).split("?")[0] : void 0;
       const parts = route?.split("/") ?? [];
       try {
         if (route === "") {
           response.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-          response.end(await readFile6(path5.join(here, "canvas.html")));
+          response.end(await readFile7(path8.join(here, "canvas.html")));
         } else if (route === "state.json") {
           const [workspace, state, cards] = await Promise.all([
             currentWorkspace(),
@@ -39889,18 +40717,21 @@ function startPage() {
             listCards().then((list) => ({ morsels: list }), (error62) => ({ morsels: [], morselsError: `Couldn't list the Morsels: ${error62.message}` }))
           ]);
           response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-          response.end(JSON.stringify({ ...state, ...cards, workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE }, build: { ...BUILD, folder: here } }));
+          response.end(JSON.stringify({ ...state, ...cards, watches: canvasWatches(), workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE }, build: { ...BUILD, folder: here } }));
         } else if (parts.length === 2 && parts[0] === "thumbnails" && (await morselList.list(await workspaceKey())).some((entry) => entry.morsel === parts[1])) {
           const picture = await morsels.thumbnail(parts[1]);
           if (!picture) {
             response.writeHead(404).end();
             return;
           }
-          const image = await readFile6(picture.file);
+          const image = await readFile7(picture.file);
           response.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" });
           response.end(image);
         } else if (request.method === "POST" && parts.length === 3 && parts[0] === "grants" && parts[2] === "revoke") {
-          await requests.revoke(parts[1]);
+          await revokeApproval(parts[1]);
+          response.writeHead(204).end();
+        } else if (request.method === "POST" && parts.length === 3 && parts[0] === "watches" && parts[2] === "stop") {
+          watches.end(parts[1], STOPPED_BY_USER);
           response.writeHead(204).end();
         } else if (request.method === "POST" && parts.length === 3 && parts[0] === "list" && isMorselId(parts[1])) {
           const [, id, action] = parts;
@@ -39926,11 +40757,11 @@ function startPage() {
   });
   return page;
 }
-var PAGES = ["morsels", "approvals", "help"];
+var PAGES = ["morsels", "approvals", "watching", "help"];
 var canvas = createCanvas({
   id: "morsel",
   displayName: "Morsel",
-  description: "Lists the Morsels used in this chat's workspace (kept ones and the most recently used) as cards with pictures and clone buttons, lists the remembered approvals for any Morsel that can apply in this workspace, with Revoke, and has help on how Morsels work. Each Morsel shows its own activity and approvals below it.",
+  description: "Lists the Morsels used in this chat's workspace (kept ones and the most recently used) as cards with pictures and clone buttons, lists the remembered approvals for any Morsel that can apply in this workspace, with Revoke, lists the files and folders this chat's Morsels are watching, with Stop, and has help on how Morsels work. Each Morsel shows its own activity, approvals and watches below it.",
   inputSchema: {
     type: "object",
     properties: { page: { type: "string", enum: PAGES, description: "Page to show. Defaults to morsels." } },

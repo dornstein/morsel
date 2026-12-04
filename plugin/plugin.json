@@ -1,7 +1,7 @@
 {
   "name": "morsel",
   "description": "Live mini-apps (Morsels) rendered inline in VS Code chat",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "author": {
     "name": "David Ornstein",
     "url": "https://github.com/dornstein"

@@ -1,0 +1,285 @@
+<!-- Morsel size breakdown recipe template (recipes/breakdown.md). Change only the JSON in #breakdown-data. -->
+<style>
+	body { padding: 10px 12px; }
+	.top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+	h1 { margin: 0; font-size: 14px; font-weight: 600; }
+	.note { margin: 2px 0 0; font-size: 12px; color: var(--color-text-secondary); }
+	button {
+		font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+		color: var(--color-text-secondary); background: none; padding: 2px 8px;
+		border: 1px solid var(--color-border-primary, color-mix(in srgb, currentColor 25%, transparent));
+		border-radius: var(--border-radius-md, 4px);
+	}
+	button:hover { color: var(--color-text-primary); }
+	nav { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 6px; font-size: 12px; }
+	nav button { border: none; padding: 1px 4px; color: var(--color-text-link, var(--color-text-info, #3794ff)); }
+	nav button:last-child { color: var(--color-text-primary); cursor: default; font-weight: 600; }
+	nav span { color: var(--color-text-secondary); }
+	.total { margin-left: auto; color: var(--color-text-secondary); }
+	.map { position: relative; height: 300px; }
+	svg { display: block; width: 100%; height: 100%; }
+	.cell rect { stroke: var(--color-background-primary, transparent); stroke-width: 2px; }
+	.cell.open { cursor: pointer; }
+	.cell.open:hover rect, .cell.open:focus rect { stroke: var(--color-text-primary); }
+	.cell:focus { outline: none; }
+	.cell text { font-size: 11px; fill: var(--color-text-primary); pointer-events: none; }
+	.cell text.name { font-weight: 600; }
+	.cell text.value { fill: var(--color-text-secondary); }
+	table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+	th, td { padding: 3px 8px; text-align: right; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+	th:first-child, td:first-child { text-align: left; }
+	th { color: var(--color-text-secondary); font-weight: 600; }
+	.error { margin: 8px 0 0; font-size: 12px; color: var(--color-text-danger); white-space: pre-wrap; }
+</style>
+<div class="top">
+	<div>
+		<h1 id="title"></h1>
+		<p class="note" id="note" hidden></p>
+	</div>
+	<button id="toggle" type="button" aria-expanded="false" aria-controls="data-table">Show data</button>
+</div>
+<nav id="path" aria-label="Where you are"></nav>
+<div class="map" id="map"><svg id="svg" role="group"></svg></div>
+<div id="data-table" hidden></div>
+<p class="error" id="error" role="alert" hidden></p>
+
+<script type="application/json" id="breakdown-data">
+{
+	"title": "Morsel plugin size",
+	"note": "Files in the built plugin; click a block to open it",
+	"unit": "KB",
+	"root": {
+		"name": "plugin",
+		"children": [
+			{
+				"name": "extensions/morsel",
+				"children": [
+					{ "name": "extension.mjs", "value": 1719.3 },
+					{ "name": "shell.html", "value": 55 },
+					{ "name": "canvas.html", "value": 22.9 },
+					{
+						"name": "libraries",
+						"children": [
+							{ "name": "antv-infographic@0.2.js", "value": 911.6 },
+							{ "name": "d3@7.js", "value": 274 },
+							{ "name": "chart.js@4.js", "value": 207.6 },
+							{ "name": "licenses and manifest", "value": 4.3 }
+						]
+					}
+				]
+			},
+			{
+				"name": "skills/morsel",
+				"children": [
+					{ "name": "SKILL.md", "value": 11.4 },
+					{ "name": "recipes", "value": 22.1 }
+				]
+			},
+			{ "name": "plugin.json", "value": 0.4 }
+		]
+	}
+}
+</script>
+<script data-morsel-library="d3@7"></script>
+<script>
+(() => {
+	// Medium-brightness colours, mixed with the editor's background so the text reads on them.
+	const PALETTE = ['#3794ff', '#e5a13a', '#2fb380', '#c86bd6', '#e8555a', '#3fbdc8', '#a8a24a', '#8b8fe8'];
+	const HEIGHT = 300;
+	const spec = JSON.parse(document.getElementById('breakdown-data').textContent);
+	const unit = spec.unit ? ` ${spec.unit}` : '';
+	const box = document.getElementById('map');
+
+	function fail(text) {
+		const error = document.getElementById('error');
+		error.textContent = text;
+		error.hidden = false;
+		for (const id of ['path', 'map', 'toggle']) {
+			document.getElementById(id).hidden = true;
+		}
+	}
+
+	document.getElementById('title').textContent = spec.title ?? '';
+	if (spec.note) {
+		const note = document.getElementById('note');
+		note.textContent = spec.note;
+		note.hidden = false;
+	}
+	if (typeof d3 === 'undefined') {
+		fail('The d3 library didn\'t load.');
+		return;
+	}
+
+	// Each item's size is its own value if it has no children, or the sum of its children's.
+	const problems = [];
+	const total = d3.hierarchy(spec.root ?? {}).sum(item => {
+		if (item.children?.length) {
+			if (item.value !== undefined) {
+				problems.push(`"${item.name}" has both children and a value; give values only to items without children.`);
+			}
+			return 0;
+		}
+		const value = Number(item.value);
+		if (!Number.isFinite(value) || value < 0) {
+			problems.push(`"${item.name}" needs a value of zero or more.`);
+			return 0;
+		}
+		return value;
+	});
+	if (!spec.root?.children?.length) {
+		problems.push('The root needs children.');
+	}
+	if (problems.length || !(total.value > 0)) {
+		fail([...problems, ...total.value > 0 ? [] : ['The values add up to nothing.']].join('\n'));
+		return;
+	}
+	const sizeOf = new Map();
+	total.each(node => sizeOf.set(node.data, node.value));
+
+	const format = value => `${Number(value.toPrecision(4)).toLocaleString()}${unit}`;
+	const share = (value, of) => {
+		const percent = value / of * 100;
+		return percent > 0 && percent < 0.1 ? '<0.1%' : `${percent.toFixed(percent < 10 ? 1 : 0)}%`;
+	};
+	let path = [spec.root];
+
+	function cellColor(index) {
+		return `color-mix(in srgb, ${PALETTE[index % PALETTE.length]} 55%, var(--color-background-primary, #808080))`;
+	}
+
+	function open(item) {
+		path = [...path, item];
+		render();
+		box.querySelector('.cell')?.focus();
+	}
+
+	function crumbs() {
+		const nav = document.getElementById('path');
+		nav.replaceChildren();
+		path.forEach((item, index) => {
+			if (index > 0) {
+				nav.append(Object.assign(document.createElement('span'), { textContent: '›' }));
+			}
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.textContent = item.name ?? '(root)';
+			if (index < path.length - 1) {
+				button.addEventListener('click', () => {
+					path = path.slice(0, index + 1);
+					render();
+				});
+			} else {
+				button.setAttribute('aria-current', 'location');
+			}
+			nav.append(button);
+		});
+		const current = path.at(-1);
+		const sum = document.createElement('span');
+		sum.className = 'total';
+		sum.textContent = path.length > 1
+			? `${format(sizeOf.get(current))} · ${share(sizeOf.get(current), sizeOf.get(spec.root))} of all`
+			: `${format(sizeOf.get(current))} in all`;
+		nav.append(sum);
+	}
+
+	// Text that fits a width, cut short with an ellipsis.
+	function fitText(node, text, width) {
+		node.textContent = text;
+		if (node.getComputedTextLength() <= width) {
+			return true;
+		}
+		for (let length = text.length - 1; length > 0; length--) {
+			node.textContent = `${text.slice(0, length)}…`;
+			if (node.getComputedTextLength() <= width) {
+				return true;
+			}
+		}
+		node.textContent = '';
+		return false;
+	}
+
+	function render() {
+		crumbs();
+		const current = path.at(-1);
+		const width = box.clientWidth;
+		const level = d3.hierarchy(current, item => item === current ? item.children : null)
+			.sum(item => item === current ? 0 : sizeOf.get(item))
+			.sort((a, b) => b.value - a.value);
+		d3.treemap().size([width, HEIGHT]).paddingInner(2).round(true).tile(d3.treemapSquarify.ratio(1.4))(level);
+		const of = sizeOf.get(current);
+		const svg = d3.select('#svg').attr('aria-label', `${current.name ?? 'Breakdown'}: ${level.children.length} parts`);
+		svg.selectAll('*').remove();
+		const cells = svg.selectAll('g').data(level.children).join('g')
+			.attr('class', node => `cell${node.data.children?.length ? ' open' : ''}`)
+			.attr('transform', node => `translate(${node.x0},${node.y0})`)
+			.attr('tabindex', node => node.data.children?.length ? 0 : null)
+			.attr('role', node => node.data.children?.length ? 'button' : 'img')
+			.attr('aria-label', node => `${node.data.name}: ${format(node.value)}, ${share(node.value, of)}${node.data.children?.length ? '. Open' : ''}`);
+		cells.append('rect')
+			.attr('width', node => Math.max(0, node.x1 - node.x0))
+			.attr('height', node => Math.max(0, node.y1 - node.y0))
+			.attr('rx', 3)
+			.style('fill', (_, index) => cellColor(index));
+		cells.append('title').text(node => `${node.data.name}\n${format(node.value)} · ${share(node.value, of)}${node.data.children?.length ? '\nClick to open' : ''}`);
+		cells.each(function (node) {
+			const cellWidth = node.x1 - node.x0 - 12;
+			const cellHeight = node.y1 - node.y0;
+			if (cellWidth < 30 || cellHeight < 20) {
+				return;
+			}
+			const cell = d3.select(this);
+			const name = cell.append('text').attr('class', 'name').attr('x', 6).attr('y', 16).node();
+			const opens = node.data.children?.length ? ' ›' : '';
+			if (!fitText(name, `${node.data.name}${opens}`, cellWidth) || cellHeight < 36) {
+				return;
+			}
+			const value = cell.append('text').attr('class', 'value').attr('x', 6).attr('y', 31).node();
+			fitText(value, `${format(node.value)} · ${share(node.value, of)}`, cellWidth);
+		});
+		cells.filter(node => node.data.children?.length)
+			.on('click', (_, node) => open(node.data))
+			.on('keydown', (event, node) => {
+				if (event.key === 'Enter' || event.key === ' ') {
+					event.preventDefault();
+					open(node.data);
+				}
+			});
+
+		const table = document.createElement('table');
+		const row = (cells, header) => {
+			const tr = document.createElement('tr');
+			for (const cell of cells) {
+				const td = document.createElement(header ? 'th' : 'td');
+				td.textContent = cell;
+				tr.append(td);
+			}
+			table.append(tr);
+		};
+		row([current.name ?? '', `Size${unit}`, 'Share'], true);
+		for (const node of level.children) {
+			row([`${node.data.name}${node.data.children?.length ? ' ›' : ''}`, format(node.value), share(node.value, of)]);
+		}
+		document.getElementById('data-table').replaceChildren(table);
+	}
+
+	render();
+	const toggle = document.getElementById('toggle');
+	toggle.addEventListener('click', () => {
+		const table = document.getElementById('data-table');
+		table.hidden = !table.hidden;
+		toggle.setAttribute('aria-expanded', String(!table.hidden));
+		toggle.textContent = table.hidden ? 'Show data' : 'Hide data';
+	});
+
+	// Redraw when the Morsel's width changes, in the next frame: changing the page inside the
+	// observer's callback would make the browser report a loop.
+	let width = box.clientWidth;
+	new ResizeObserver(([entry]) => {
+		const next = Math.round(entry.contentRect.width);
+		if (next !== width) {
+			width = next;
+			requestAnimationFrame(render);
+		}
+	}).observe(box);
+})();
+</script>
