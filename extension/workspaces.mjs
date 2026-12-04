@@ -24,6 +24,24 @@ export async function workspaceOf(folder, { home = os.homedir() } = {}) {
 	return { key: `folder:${keyOf(cwd)}`, label: await asOnDisk(cwd) };
 }
 
+// The folder a chat working in `folder` works on, which Morsels' file reads can be allowed for: the
+// top of the working tree it's in (a clone's folder or a worktree's), or the folder itself
+// outside a repository and for plain chats.
+export async function projectOf(folder, { home = os.homedir() } = {}) {
+	const cwd = path.resolve(withoutLongPathPrefix(String(folder)));
+	if (!isWithin(cwd, path.join(home, '.copilot', 'chats'))) {
+		for (let dir = cwd; ; dir = path.dirname(dir)) {
+			if (await stat(path.join(dir, '.git')).then(() => true, () => false)) {
+				return asOnDisk(dir);
+			}
+			if (path.dirname(dir) === dir) {
+				break;
+			}
+		}
+	}
+	return asOnDisk(cwd);
+}
+
 // The folder's name with the letter case it has on disk, for showing.
 const asOnDisk = folder => realpath(folder).catch(() => folder);
 
@@ -55,16 +73,16 @@ async function sharedFolder(gitDir) {
 	return common ? path.resolve(gitDir, common) : gitDir;
 }
 
-function withoutLongPathPrefix(folder) {
+export function withoutLongPathPrefix(folder) {
 	return folder.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
 }
 
 // Paths that name the same folder give the same key: Windows ignores case.
-function keyOf(folder) {
+export function keyOf(folder) {
 	const key = path.resolve(folder).replace(/\\/g, '/').replace(/\/+$/, '');
 	return process.platform === 'win32' ? key.toLowerCase() : key;
 }
 
-function isWithin(folder, parent) {
+export function isWithin(folder, parent) {
 	return keyOf(folder).startsWith(`${keyOf(parent)}/`);
 }

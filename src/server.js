@@ -8,6 +8,7 @@ import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/no
 import { McpServer, ResourceTemplate, createMcpHandler } from '@modelcontextprotocol/server';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
+import { LIBRARIES } from '../extension/libraries.mjs';
 
 // Each Morsel has its own page, with its ID and title built in. The chat host names the page's
 // tab, for example when it's pinned in a side view, after the title the page gives.
@@ -23,7 +24,7 @@ Use this whenever the user asks to show, display, build, or render a small widge
 This tool stores the Morsel and adds a tool named show_morsel_<ID> that shows it. The Morsel isn't visible until you call that tool, so call it right after this one.
 
 Rules for the HTML:
-- Put all CSS and JavaScript inline in <style> and <script> tags. Don't load anything from a URL directly (scripts, stylesheets, fonts, images, fetch, XMLHttpRequest, WebSocket); the frame blocks it. Get data with morsel.fetch (see below).
+- Put all CSS and JavaScript inline in <style> and <script> tags. Don't load anything from a URL directly (scripts, stylesheets, fonts, images, fetch, XMLHttpRequest, WebSocket); the frame blocks it. Get data with morsel.fetch or morsel.files (see below).
 - Scripts run after the markup is already on the page. Run setup code directly instead of waiting for DOMContentLoaded or load, and don't use document.write.
 - It sits inside a chat bubble: keep it compact (ideally under 400px tall), use a fluid width, and add your own padding (the page has none).
 - Match the editor theme with these CSS variables: --color-text-primary, --color-text-secondary, --color-background-primary, --color-background-secondary, --color-border-primary, --color-text-success, --color-text-danger, --color-text-warning, --color-text-info, --font-sans, --font-mono, --border-radius-md. Leave the page background transparent.
@@ -31,7 +32,14 @@ Rules for the HTML:
 - Use ordinary <a href="https://..."> links to open web pages. The shell sends link clicks to the chat host to open in the browser, subject to its approval; don't use window.open.
 - The Morsel runs in a sandboxed frame with its own origin, so browser storage (localStorage, sessionStorage, IndexedDB, cookies) isn't available. Keep state in variables.
 
+Morsel ships these libraries, so a Morsel can use them without including their code. Put an empty <script data-morsel-library="NAME"></script> where the library should load, before the scripts that use it, and Morsel puts the library there when the Morsel is shown. Any other name is refused.
+${Object.entries(LIBRARIES).map(([name, { about }]) => `- ${name}: ${about}`).join('\n')}
+
 To get data from the web, the Morsel's script calls \`await morsel.fetch(url, options)\` instead of fetch. It takes an absolute http or https URL and the usual fetch options method, headers and body (text only; use JSON.stringify for JSON), and resolves with a standard Response (ok, status, headers, text(), json(), blob()). The request is sent from the user's machine, so CORS doesn't apply, and no cookies or sign-ins are added. The user approves requests in a prompt shown in the Morsel, above its content, either once or from now on for a URL, origin or site; each redirect is checked like a new request. A bar below the Morsel lets the user see its approvals and a trace of its requests. Requests to this computer or a private network are always blocked. Plain http requests must be approved every time, so prefer https. morsel.fetch rejects with an Error when a request is blocked, denied or not answered. So make requests only when the Morsel loads or when the user acts, repeat them on a timer only when the user asks for live or refreshing data, and show loading and error states. To find out what happened to a Morsel's requests, call morsel_activity.
+
+To read the user's files, the Morsel's script calls \`await morsel.files.read(path)\`, which resolves with a standard File (name, type, size, lastModified, text(), arrayBuffer()) that also has \`path\`, the full path it read, or \`await morsel.files.list(path)\`, which resolves with the folder's entries as { name, kind, size, modified } objects, where kind is 'file', 'folder', 'link' or 'other', and modified is in milliseconds since 1970. A relative path is in the chat's folder, and one that starts with ~ is in the user's home folder. Morsels can't write files. The user approves each read or listing in the Morsel's prompt, either once or from now on for the file, its folder or the chat's project folder. Reads in places that hold credentials or the chat host's own data, such as ~/.ssh and ~/.copilot, must be approved every time; files on other computers, devices and system files are always blocked; files over 25 MB and folders with over 10,000 entries are refused. Both reject with an Error when a read is blocked, denied, not answered or fails, so read files only when the Morsel loads or when the user acts, and show loading and error states.
+
+To follow changes instead of reading again on a timer, call \`const stop = await morsel.files.watch(path, changes => ...)\` with a file, or a folder to watch it and its subfolders. It's approved like a read, but a folder only for the folder and its subfolders, and places that hold credentials or the chat host's data can't be watched. The function gets arrays of { path, kind }, where kind is 'added' (created or replaced), 'changed', 'removed', 'overflow' (too many changes to list: look again at everything) or 'ended' (the watch stopped, with a reason, for example because the folder was removed, the approval revoked or the user stopped it). Treat changes as a cue to read or list again. Changes come at most once a second, only while the Morsel runs; a Morsel can watch 32 files and folders at once. Call stop() when done.
 
 The result gives the Morsel's ID. To change a Morsel, call update_morsel with its ID rather than creating a new Morsel. A Morsel appears only once in its chat, and the user may pin it in a side view: its show tool refuses to show it again, and the user sees each update where the Morsel is. So in replies, name the Morsel rather than saying it's above or below. If its show tool isn't available, for example after the chat was reopened, call this tool with only \`morsel\` set to the ID to add it back.
 
@@ -271,16 +279,71 @@ function createServer({ ask, showTools, toolsChanged }) {
 		},
 	);
 
-	// Only Morsel pages can call these three tools. A page watches for what it shows outside the
-	// Morsel's frame: the prompts its frame's requests wait on, the Morsel's activity and the
-	// approvals that apply to it. It sends the user's answers and revokes the Morsel's own
-	// approvals.
+	// Only Morsel pages can call this tool, for morsel.files. Like fetch, the request manager
+	// blocks the read, listing or watch, does it, or holds it until the user answers.
+	registerAppTool(
+		server,
+		'morsel_files',
+		{
+			title: 'Read a file or list a folder for a Morsel',
+			description: 'Used only by Morsels: reads one file (path, name, size, modified, type, base64 body), lists one folder (path, entries) or starts watching a file or folder (watch, path, kind) if it is allowed, and returns the result as JSON.',
+			inputSchema: z.object({
+				action: z.enum(['read', 'list', 'watch']).describe('Read a file, list a folder, or watch a file or folder for changes.'),
+				path: z.string().describe("Path of the file or folder. A relative path is in the chat's folder, and ~ is the user's home folder."),
+				from: z.object({
+					morsel: z.string().optional().describe('ID of the Morsel sending the request.'),
+					title: z.string().optional().describe('Title of the Morsel sending the request.'),
+				}).optional().describe('Which Morsel is sending the request.'),
+				caller: z.string().optional().describe('ID of the Morsel frame sending the request, which shows its prompt if it needs an answer.'),
+			}),
+			_meta: { ui: { visibility: ['app'] } },
+		},
+		async (request, ctx) => {
+			try {
+				const response = await ask({ op: 'files', ...request }, ctx.mcpReq.signal);
+				return { content: [{ type: 'text', text: JSON.stringify(response) }] };
+			} catch (error) {
+				return failed(error.message);
+			}
+		},
+	);
+
+	// Only Morsel pages can call this tool. A page whose frame watches files keeps one call to it
+	// waiting, however many files and folders the frame watches, and passes the changes it
+	// returns to the frame.
+	registerAppTool(
+		server,
+		'morsel_file_changes',
+		{
+			title: 'Get file changes for a Morsel',
+			description: 'Used only by Morsels: returns, as JSON, what changed in the files and folders one Morsel frame watches (changes, each with watch, path and kind) and how many watches it has (watching). With `wait`, waits up to 50 seconds for changes. With `stop`, stops those watches instead.',
+			inputSchema: z.object({
+				caller: z.string().describe('ID of the Morsel frame.'),
+				wait: z.boolean().optional().describe('Wait for changes.'),
+				stop: z.union([z.literal('all'), z.array(z.string())]).optional().describe('IDs of watches to stop, or "all".'),
+			}),
+			_meta: { ui: { visibility: ['app'] } },
+		},
+		async ({ caller, wait, stop }, ctx) => {
+			try {
+				const latest = await ask({ op: 'file-changes', caller, stop, wait: wait === true }, ctx.mcpReq.signal);
+				return { content: [{ type: 'text', text: JSON.stringify(latest) }] };
+			} catch (error) {
+				return failed(error.message);
+			}
+		},
+	);
+
+	// Only Morsel pages can call these four tools. A page watches for what it shows outside the
+	// Morsel's frame: the prompts its frame's requests wait on, the Morsel's activity, the
+	// approvals that apply to it and the files and folders it watches. It sends the user's
+	// answers, revokes the Morsel's own approvals and stops its watches.
 	registerAppTool(
 		server,
 		'morsel_watch',
 		{
 			title: 'Get what a Morsel page shows',
-			description: 'Used only by Morsels: returns, as JSON, the prompts that requests from one Morsel frame are waiting on, the Morsel\'s recent activity in this chat, the remembered approvals that apply to it, and a version. With `version` and `wait`, waits up to 50 seconds for a change from that version.',
+			description: 'Used only by Morsels: returns, as JSON, the prompts that requests from one Morsel frame are waiting on, the Morsel\'s recent activity in this chat, the remembered approvals that apply to it, the files and folders it watches, and a version. With `version` and `wait`, waits up to 50 seconds for a change from that version.',
 			inputSchema: z.object({
 				caller: z.string().describe('ID of the Morsel frame.'),
 				morsel: z.string().optional().describe('ID of the Morsel, if it has one.'),
@@ -346,6 +409,29 @@ function createServer({ ask, showTools, toolsChanged }) {
 		},
 	);
 
+	registerAppTool(
+		server,
+		'morsel_stop_watch',
+		{
+			title: 'Stop a Morsel\'s file watch',
+			description: 'Used only by Morsels: stops one of a Morsel\'s own file watches. The Morsel is told the watch ended.',
+			inputSchema: z.object({
+				caller: z.string().describe('ID of the Morsel frame.'),
+				morsel: z.string().optional().describe('ID of the Morsel, if it has one.'),
+				watch: z.string().describe('ID of the watch, from morsel_watch.'),
+			}),
+			_meta: { ui: { visibility: ['app'] } },
+		},
+		async ({ caller, morsel, watch }, ctx) => {
+			try {
+				await ask({ op: 'stop-watch', caller, morsel, watch }, ctx.mcpReq.signal);
+				return { content: [{ type: 'text', text: 'Stopped.' }] };
+			} catch (error) {
+				return failed(error.message);
+			}
+		},
+	);
+
 	// A Morsel page sends a picture of the Morsel for the Morsel canvas's list of the chat's
 	// Morsels.
 	registerAppTool(
@@ -378,7 +464,7 @@ function createServer({ ask, showTools, toolsChanged }) {
 		'morsel_activity',
 		{
 			title: 'Get Morsel activity',
-			description: 'Returns this chat\'s recent Morsel activity as JSON, newest last: Morsels shown and updated, each web request a Morsel made (what, status, what allowed or refused it, HTTP status, size, time taken, error), and approvals remembered or revoked. Pass `morsel` for one Morsel\'s activity. Use it to find out why a Morsel\'s request failed, was blocked or denied, or is waiting for approval. It\'s kept in memory and cleared when the chat\'s extensions restart.',
+			description: 'Returns this chat\'s recent Morsel activity as JSON, newest last: Morsels shown and updated, each web request and file read a Morsel made (what, status, what allowed or refused it, HTTP status, size, time taken, error), and approvals remembered or revoked. Pass `morsel` for one Morsel\'s activity. Use it to find out why a Morsel\'s request failed, was blocked or denied, or is waiting for approval. It\'s kept in memory and cleared when the chat\'s extensions restart.',
 			inputSchema: z.object({
 				morsel: z.string().optional().describe('ID of a Morsel, for just its activity.'),
 			}),

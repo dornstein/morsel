@@ -20,6 +20,9 @@ class Node {
 	addEventListener(name, handler) { this.listeners[name] = handler; }
 	querySelector() { return null; }
 	focus() { this.focused = true; }
+	get tBodies() { return (this.bodies ??= [new Node('tbody')]); }
+	insertRow() { const row = new Node('tr'); this.children.push(row); return row; }
+	insertCell() { const cell = new Node('td'); this.children.push(cell); return cell; }
 	contains(node) { return this === node || this.children.some(child => child.contains(node)); }
 	async fire(type, event = {}) {
 		if (!this.disabled) {
@@ -55,7 +58,7 @@ function canvas(post = async () => ({ ok: true })) {
 	context.parts = parts;
 	const update = () => vm.runInContext('update(parts)', context);
 	update();
-	return { parts, requests, update };
+	return { parts, requests, update, context, nodes };
 }
 
 test('only the explicit Clone button activates cloning, immediately left of Remove', async () => {
@@ -105,4 +108,32 @@ test('a failed Clone shows the error and makes the explicit button available to 
 	assert.equal(parts.clone.disabled, false);
 	await parts.clone.fire('click');
 	assert.equal(requests.length, 2);
+});
+
+test("the Watching page lists the chat's watches, and Stop ends one or shows why it couldn't", async () => {
+	let answer = { ok: false, text: async () => 'Could not stop' };
+	const { requests, context, nodes } = canvas(async () => answer);
+	const show = watches => {
+		context.state = { watches };
+		vm.runInContext('renderWatches(state)', context);
+	};
+	show([{ id: 'w/1', title: 'Notes', path: 'C:\\notes' }]);
+	const table = nodes.get('watches-table');
+	assert.equal(nodes.get('watches-empty').hidden, true);
+	assert.equal(table.hidden, false);
+	const [row] = table.tBodies[0].children;
+	assert.deepEqual(row.children.slice(0, 2).map(td => td.textContent), ['C:\\notes', 'Notes']);
+	const [stop, error] = row.children[2].children;
+	await stop.fire('click');
+	assert.deepEqual(requests, ['watches/w%2F1/stop']);
+	assert.equal(error.textContent, 'Could not stop');
+	assert.equal(stop.disabled, false);
+
+	answer = { ok: true };
+	await stop.fire('click');
+	assert.equal(requests.length, 2);
+	show([]);
+	assert.equal(nodes.get('watches-empty').hidden, false);
+	assert.equal(table.hidden, true);
+	assert.deepEqual(table.tBodies[0].children, []);
 });

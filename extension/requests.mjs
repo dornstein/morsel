@@ -1,6 +1,6 @@
 // The request manager decides whether a request from a Morsel may go ahead. It doesn't know
-// what kind of request it is: a classifier for each kind (web.mjs for web requests) describes
-// the request and gives it a verdict, and the manager applies the verdict:
+// what kind of request it is: a classifier for each kind (web.mjs for web requests, disk.mjs for
+// file reads) describes the request and gives it a verdict, and the manager applies the verdict:
 // - block: never allowed, whatever the user has remembered.
 // - allow: always allowed.
 // - ask: the user is asked every time.
@@ -29,13 +29,15 @@ export class RequestManager {
 
 	// chat: this chat's ID. workspace(): resolves with this chat's workspace key. grants: a
 	// GrantStore, for approvals for any Morsel. morsels: a MorselStore, for approvals for one
-	// Morsel.
-	constructor({ chat, workspace, grants, morsels, approvalTimeoutMs }) {
+	// Morsel. watches(): this chat's file watches, each { id, caller, morsel, path }, for the
+	// pages to show; call changed() when they change.
+	constructor({ chat, workspace, grants, morsels, approvalTimeoutMs, watches }) {
 		this.chat = chat;
 		this.workspace = workspace;
 		this.grants = grants;
 		this.morsels = morsels;
 		this.approvalTimeoutMs = approvalTimeoutMs;
+		this.watches = watches;
 	}
 
 	// entry: { kind, morsel, caller, ... }. morsel is the ID of the Morsel it's about; caller,
@@ -60,12 +62,18 @@ export class RequestManager {
 	}
 
 	// Checks a request and runs it if it's allowed.
-	// - request: { kind, action, target, from: { chat, workspace, morsel, morselTitle, stored },
-	//   caller, chain }, where caller is the ID of the Morsel frame that sent it, which shows its
-	//   prompt, and chain is shared by a request and the requests its redirects lead to.
+	// - request: { kind, action, target, about, from: { chat, workspace, morsel, morselTitle,
+	//   stored }, caller, chain }, where about names the request in messages for the Morsel (by
+	//   default "the request to <target>"), caller is the ID of the Morsel frame that sent it,
+	//   which shows its prompt, and chain is shared by a request and the requests its redirects
+	//   lead to.
 	// - classify(): resolves with the classifier's result: { verdict, reason, display, scopes,
-	//   checked }, where checked is the form of the request the classifier checked.
-	// - execute(checked, signal): carries out the request and resolves with { result, summary }.
+	//   covers, checked }, where covers lists the keys of the remembered approvals that cover the
+	//   request, if there are more than its scopes' (a folder's covers the files in it), and
+	//   checked is the form of the request the classifier checked.
+	// - execute(checked, signal, { remembered }): carries out the request and resolves with
+	//   { result, summary }. remembered is true when a remembered approval allowed it, rather
+	//   than a rule or the user's answer for just this request.
 	// Resolves with the result, or rejects with a message for the Morsel. The log entry's
 	// decision says what allowed or refused the request where its status doesn't already, and
 	// its ms is how long the request took once allowed, not counting the wait for an answer.
@@ -98,7 +106,7 @@ export class RequestManager {
 		this.update(entry, { status: 'in progress' });
 		const started = Date.now();
 		try {
-			const { result, summary } = await execute(classification.checked, signal);
+			const { result, summary } = await execute(classification.checked, signal, { remembered: decision.remembered === true });
 			this.update(entry, { status: 'ok', ms: Date.now() - started, summary });
 			return result;
 		} catch (error) {
@@ -119,7 +127,7 @@ export class RequestManager {
 		if (verdict === 'ask-sticky') {
 			const grant = (await this.#approvalsFor(request.from.morsel)).find(each => this.#covers(each, request, classification));
 			if (grant) {
-				return { allowed: true, how: `Remembered approval: ${this.describe(grant, request.from)}` };
+				return { allowed: true, remembered: true, how: `Remembered approval: ${this.describe(grant, request.from)}` };
 			}
 		}
 		if (verdict === 'ask' || verdict === 'ask-sticky') {
@@ -127,7 +135,7 @@ export class RequestManager {
 			return this.#ask(request, classification, signal);
 		}
 		const why = verdict === 'block' ? reason : `unknown verdict "${verdict}"`;
-		return { allowed: false, status: 'blocked', how: why, message: `The request to ${request.target} was blocked: ${why}.` };
+		return { allowed: false, status: 'blocked', how: why, message: `${sentence(about(request))} was blocked: ${why}.` };
 	}
 
 	// The remembered approvals that could cover a Morsel's requests, in any chat: its own,
@@ -139,9 +147,15 @@ export class RequestManager {
 		return [...own.map(approval => ({ ...approval, morsel })), ...any];
 	}
 
+	// Whether a remembered approval still covers a request it allowed, such as a file watch that
+	// lasts after an approval is revoked.
+	async covered(request, classification) {
+		return (await this.#approvalsFor(request.from.morsel)).some(grant => this.#covers(grant, request, classification));
+	}
+
 	#covers(grant, request, classification) {
 		return grant.kind === request.kind
-			&& classification.scopes.some(scope => scope.key === grant.key)
+			&& (classification.covers ?? classification.scopes.map(scope => scope.key)).includes(grant.key)
 			&& appliesIn(grant, request.from)
 			&& (grant.morsel === '*' || (request.from.morsel !== undefined && grant.morsel === request.from.morsel));
 	}
@@ -182,7 +196,7 @@ export class RequestManager {
 			allowed: false,
 			status: 'timed out',
 			how: `No answer within ${this.approvalTimeoutMs / 60_000} minutes`,
-			message: `The request to ${request.target} wasn't answered within ${this.approvalTimeoutMs / 60_000} minutes.`,
+			message: `${sentence(about(request))} wasn't answered within ${this.approvalTimeoutMs / 60_000} minutes.`,
 		}), this.approvalTimeoutMs);
 		this.#pending.set(prompt.id, prompt);
 		return prompt;
@@ -202,11 +216,17 @@ export class RequestManager {
 		}
 	}
 
+	// Tells the pages waiting for changes that something they show changed outside the manager.
+	changed() {
+		this.#changed();
+	}
+
 	// What one Morsel frame's page shows: the prompts the frame's requests are waiting on, the
-	// Morsel's recent activity in this chat, and the remembered approvals that apply to it in
-	// this chat. morsel is the Morsel's ID, if it has one; otherwise its activity is matched by
-	// the frame. The result's version changes whenever what it shows does. With `wait` and the
-	// version the page already has, holds until it changes, `waitMs` passes or `signal` aborts.
+	// Morsel's recent activity in this chat, the remembered approvals that apply to it in this
+	// chat, and the files and folders it watches in this chat. morsel is the Morsel's ID, if it
+	// has one; otherwise its activity and watches are matched by the frame. The result's version
+	// changes whenever what it shows does. With `wait` and the version the page already has,
+	// holds until it changes, `waitMs` passes or `signal` aborts.
 	async watch({ caller, morsel }, version, { wait = false, waitMs = WATCH_MS, signal } = {}) {
 		// The listener is in place before each look, so a change during one isn't missed.
 		let dirty = false;
@@ -258,11 +278,15 @@ export class RequestManager {
 		const activity = this.log
 			.filter(entry => morsel !== undefined ? entry.morsel === morsel : entry.morsel === undefined && entry.caller === caller)
 			.map(({ from, caller: _caller, ...entry }) => entry);
+		const watching = (this.watches?.() ?? [])
+			.filter(watch => morsel !== undefined ? watch.morsel === morsel : watch.morsel === undefined && watch.caller === caller)
+			.map(({ id, path }) => ({ id, path }))
+			.sort((a, b) => a.path.localeCompare(b.path));
 		const here = { chat: this.chat, workspace: await this.workspace() };
 		const approvals = (await this.#approvalsFor(morsel))
 			.filter(grant => appliesIn(grant, here))
 			.map(grant => ({ id: grant.id, label: grant.label, where: this.#where(grant, here), own: grant.morsel !== '*' }));
-		const view = { prompts, activity, approvals };
+		const view = { prompts, activity, approvals, watching };
 		return { version: createHash('sha256').update(JSON.stringify(view)).digest('base64url').slice(0, 16), ...view };
 	}
 
@@ -280,7 +304,7 @@ export class RequestManager {
 		}
 		const { request, classification } = prompt;
 		if (choice?.answer === 'deny') {
-			this.#close(prompt, { allowed: false, status: 'denied', message: `The user denied the request to ${request.target}.` });
+			this.#close(prompt, { allowed: false, status: 'denied', message: `The user denied ${about(request)}.` });
 			return;
 		}
 		if (choice?.answer === 'once') {
@@ -314,11 +338,11 @@ export class RequestManager {
 			? { ...await this.morsels.addApproval(request.from.morsel, approval), morsel: request.from.morsel }
 			: await this.grants.add({ ...approval, morsel: '*' });
 		this.record({ kind: 'approval', morsel: request.from.morsel, caller: request.caller, action: 'remembered', what: this.describe(grant, request.from) });
-		this.#close(prompt, { allowed: true, how: `You allowed it from now on: ${this.describe(grant, request.from)}` });
+		this.#close(prompt, { allowed: true, remembered: true, how: `You allowed it from now on: ${this.describe(grant, request.from)}` });
 		// Other requests waiting for an answer that the new approval covers go ahead too.
 		for (const other of [...this.#pending.values()]) {
 			if (other.classification.verdict === 'ask-sticky' && this.#covers(grant, other.request, other.classification)) {
-				this.#close(other, { allowed: true, how: `Remembered approval: ${this.describe(grant, other.request.from)}` });
+				this.#close(other, { allowed: true, remembered: true, how: `Remembered approval: ${this.describe(grant, other.request.from)}` });
 			}
 		}
 	}
@@ -366,3 +390,6 @@ export class RequestManager {
 function logOwner(entry) {
 	return entry.morsel ?? entry.caller ?? '';
 }
+
+const about = request => request.about ?? `the request to ${request.target}`;
+const sentence = text => text.charAt(0).toUpperCase() + text.slice(1);

@@ -85,6 +85,7 @@
 <nav>
 	<a href="#morsels" data-page="morsels">Morsels</a>
 	<a href="#approvals" data-page="approvals">Approvals</a>
+	<a href="#watching" data-page="watching">Watching</a>
 	<a href="#help" data-page="help">Help</a>
 	<a class="dev-build" id="dev-build" href="#help" title="Not a release build. See About in Help." hidden>Dev build</a>
 	<span class="workspace" id="workspace" hidden></span>
@@ -105,12 +106,20 @@
 	<section id="approvals" hidden>
 		<p>Approvals for any Morsel that can apply in this workspace: those for its chats, for the whole workspace, and for everywhere. Requests they cover go ahead without asking. Each Morsel lists its own approvals below it, where you can revoke them.</p>
 		<p class="error" id="grants-error" hidden></p>
-		<p class="empty" id="grants-empty">No approvals for any Morsel. To add one, choose <strong>Allow Always</strong> for any Morsel when a Morsel asks to send a request.</p>
+		<p class="empty" id="grants-empty">No approvals for any Morsel. To add one, choose <strong>Allow Always</strong> for any Morsel when a Morsel asks to send a request or read a file.</p>
 		<table id="grants-table" hidden>
 			<thead><tr><th>Allows</th><th>In</th><th>Since</th><th></th></tr></thead>
 			<tbody></tbody>
 		</table>
 		<p class="storage-note">Approvals for every workspace on this computer are stored in <code id="grants-file"></code>.</p>
+	</section>
+	<section id="watching" hidden>
+		<p>Files and folders that Morsels in this chat are watching for changes. Each Morsel lists its own below it, where you can also stop them.</p>
+		<p class="empty" id="watches-empty">No Morsel in this chat is watching anything.</p>
+		<table id="watches-table" hidden>
+			<thead><tr><th>Watching</th><th>Morsel</th><th></th></tr></thead>
+			<tbody></tbody>
+		</table>
 	</section>
 	<section id="help" hidden>
 		<h2>Create and use</h2>
@@ -134,6 +143,11 @@
 		<p>Selector changes grant nothing until you click <strong>Allow Always</strong>. Unencrypted HTTP requires approval every time. Unsupported schemes, embedded credentials, and local/private or special-use destinations are blocked, except for the NAT64 gap below.</p>
 		<p>Move over or tab into the app to reveal <strong>Approvals</strong>. Revoke its own permissions there; revoke permissions for <strong>any Morsel</strong> on this canvas's <strong>Approvals</strong> page. Revocation affects future requests.</p>
 
+		<h2>Approve file reads</h2>
+		<p>Apps can read files and list folders on this computer, never write them. The same prompt asks first; <strong>Allow Always</strong> can remember the file (or folder listing), its folder and subfolders, or the chat's project folder.</p>
+		<p>Files in places that hold credentials or Copilot's own data, such as <code>~/.ssh</code> and <code>~/.copilot</code>, require approval every time. Files on other computers, devices, and system files are blocked. An app can send what it reads to any site it can reach.</p>
+		<p>Apps can also watch files and folders for changes, approved the same way. On Windows, the folder containing a watched folder can't be renamed while it's watched; for a watched file, it's the folder above the file's folder. Stop a watch on the app's <strong>Watching</strong> tab or this canvas's <strong>Watching</strong> page. The app is told, and may start watching again.</p>
+
 		<h2>Troubleshoot</h2>
 		<ul>
 			<li><strong>Nothing appears:</strong> enable <code>chat.mcp.apps.enabled</code>, reload extensions or start a new chat, then ask Copilot to show the app.</li>
@@ -142,7 +156,7 @@
 		</ul>
 
 		<h2>Limits and risks</h2>
-		<p>Apps run only while their chat is open. Reopening, updating, or returning to older offscreen apps can reset their state. They can't access files or browser storage. Web requests don't include browser sign-ins.</p>
+		<p>Apps run only while their chat is open. Reopening, updating, or returning to older offscreen apps can reset their state. They can't write files or use browser storage. Web requests don't include browser sign-ins.</p>
 		<p>The Morsels list and Copilot's list of Morsels show only this workspace's, but every Morsel is stored for your account on this computer, so a chat in any workspace can clone one by its ID. Trace omits request/response bodies and clears on extension restart.</p>
 		<p>Only run apps from prompts and content you trust:</p>
 		<ul>
@@ -160,7 +174,7 @@
 	</section>
 </main>
 <script>
-	const pages = ['morsels', 'approvals', 'help'];
+	const pages = ['morsels', 'approvals', 'watching', 'help'];
 	function showPage() {
 		const current = pages.includes(location.hash.slice(1)) ? location.hash.slice(1) : pages[0];
 		for (const name of pages) {
@@ -244,6 +258,39 @@
 				}
 			});
 			actions.append(revoke, error);
+		}
+	}
+
+	let shownWatches = '';
+	function renderWatches({ watches = [] }) {
+		const key = JSON.stringify(watches);
+		if (key === shownWatches) {
+			return;
+		}
+		shownWatches = key;
+		const table = document.getElementById('watches-table');
+		document.getElementById('watches-empty').hidden = watches.length > 0;
+		table.hidden = watches.length === 0;
+		const body = table.tBodies[0];
+		body.replaceChildren();
+		for (const watch of watches) {
+			const row = body.insertRow();
+			cell(row, watch.path, 'what');
+			cell(row, watch.title);
+			const actions = row.insertCell();
+			const stop = element('button', undefined, 'Stop');
+			const error = element('div', 'error');
+			stop.addEventListener('click', async () => {
+				stop.disabled = true;
+				try {
+					await post(`watches/${encodeURIComponent(watch.id)}/stop`);
+					refresh();
+				} catch (failure) {
+					error.textContent = failure.message;
+					stop.disabled = false;
+				}
+			});
+			actions.append(stop, error);
 		}
 	}
 
@@ -461,6 +508,7 @@
 				renderBuild(state);
 				renderMorsels(state);
 				renderGrants(state);
+				renderWatches(state);
 			}
 		} catch {
 			// The extension may be restarting; try again on the next tick.

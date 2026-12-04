@@ -88,6 +88,26 @@ test("Allow Always for this Morsel is kept with the Morsel and covers its later 
 	await assert.rejects(other, /denied/);
 });
 
+test("a Morsel's page lists its own file watches by path, and a waiting check wakes when they change", async () => {
+	const { grants, morsels } = await setup();
+	let watches = [
+		{ id: 'w2', caller: 'frame-a', morsel: MORSEL, path: 'C:\\b' },
+		{ id: 'w1', caller: 'frame-b', morsel: MORSEL, path: 'C:\\a' },
+		{ id: 'w3', caller: 'frame-x', morsel: OTHER, path: 'C:\\c' },
+		{ id: 'w4', caller: 'frame-n', path: 'C:\\d' },
+	];
+	const requests = new RequestManager({ chat: 'chat', workspace: async () => 'ws', grants, morsels, approvalTimeoutMs: 60_000, watches: () => watches });
+	const view = await requests.watch({ caller: 'frame-a', morsel: MORSEL });
+	assert.deepEqual(view.watching, [{ id: 'w1', path: 'C:\\a' }, { id: 'w2', path: 'C:\\b' }]);
+	assert.deepEqual((await requests.watch({ caller: 'frame-n' })).watching, [{ id: 'w4', path: 'C:\\d' }]);
+	assert.deepEqual((await requests.watch({ caller: 'frame-a' })).watching, []);
+
+	const waiting = requests.watch({ caller: 'frame-a', morsel: MORSEL }, view.version, { wait: true, waitMs: 10_000 });
+	watches = watches.filter(watch => watch.id !== 'w1');
+	requests.changed();
+	assert.deepEqual((await waiting).watching, [{ id: 'w2', path: 'C:\\b' }]);
+});
+
 test("a Morsel's page sees its activity and approvals, and can revoke only its own", async () => {
 	const { grants, morsels, requests } = await setup();
 	const own = await morsels.addApproval(MORSEL, { kind: 'web', key: SCOPE.key, label: SCOPE.label, workspace: 'ws', chat: 'chat' });
@@ -150,6 +170,31 @@ test('Allow Always in this chat, this workspace or everywhere covers requests fr
 	}
 });
 
+test("a remembered approval covers only requests of its kind whose classifier lists its key, and refusals name the request", async () => {
+	const { grants, requests } = await setup();
+	await grants.add({ kind: 'file', key: 'folder:/home/me', label: 'Reading and listing in /home/me', morsel: '*' });
+	const file = '/home/me/notes/a.txt';
+	const read = kind => requests.run(
+		{ kind, action: 'Read', target: file, about: `the request to read ${file}`, from: { chat: 'chat', workspace: 'ws', morsel: MORSEL }, caller: `frame-${kind}`, chain: `chain-${kind}` },
+		{
+			classify: async () => ({
+				verdict: 'ask-sticky',
+				display: { title: `Read ${file}` },
+				scopes: [{ key: `file:${file}`, label: `Reading ${file}` }],
+				covers: [`file:${file}`, 'folder:/home/me/notes', 'folder:/home/me', 'folder:/home', 'folder:/'],
+				checked: {},
+			}),
+			execute: async () => ({ result: 'read', summary: '1 byte' }),
+		},
+		new AbortController().signal,
+	);
+	assert.equal(await read('file'), 'read');
+
+	const web = read('web');
+	await requests.answer((await promptFor(requests, 'frame-web')).id, { answer: 'deny' });
+	await assert.rejects(web, { message: `The user denied the request to read ${file}.` });
+});
+
 test("a request whose workspace isn't known can be allowed once or everywhere, not for its chat or workspace", async () => {
 	const { requests } = await setup();
 	const sent = send(requests, 'frame-a', { verdict: 'ask-sticky', workspace: null });
@@ -159,4 +204,35 @@ test("a request whose workspace isn't known can be allowed once or everywhere, n
 	}
 	await requests.answer(prompt.id, { answer: 'once' });
 	assert.equal(await sent, 'sent');
+});
+
+test('a request is told whether a remembered approval allowed it, which stops covering it once revoked', async () => {
+	const { morsels, requests } = await setup();
+	const classification = { verdict: 'ask-sticky', display: { title: 'GET https://example.com/' }, scopes: [SCOPE], checked: {} };
+	const told = [];
+	const run = caller => {
+		const request = { kind: 'web', action: 'GET', target: 'https://example.com/', from: { chat: 'chat', workspace: 'ws', morsel: MORSEL }, caller, chain: `${caller}-chain` };
+		const sent = requests.run(request, {
+			classify: async () => classification,
+			execute: async (checked, cancel, { remembered }) => {
+				told.push(remembered);
+				return { result: 'sent', summary: 'HTTP 200' };
+			},
+		}, new AbortController().signal);
+		return { request, sent };
+	};
+	const once = run('frame-a');
+	await requests.answer((await promptFor(requests, 'frame-a')).id, { answer: 'once' });
+	await once.sent;
+	const always = run('frame-b');
+	await requests.answer((await promptFor(requests, 'frame-b')).id, { answer: 'remember', scope: SCOPE.key, morsel: 'this', where: 'chat' });
+	await always.sent;
+	const later = run('frame-c');
+	await later.sent;
+	assert.deepEqual(told, [false, true, true]);
+
+	assert.equal(await requests.covered(later.request, classification), true);
+	const [approval] = await morsels.approvals(MORSEL);
+	await requests.revoke(approval.id, MORSEL);
+	assert.equal(await requests.covered(later.request, classification), false);
 });

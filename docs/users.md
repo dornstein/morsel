@@ -59,9 +59,19 @@ Plain HTTP requires approval every time. Unsupported URL schemes, embedded crede
 
 Requests come from your machine without browser cookies or sign-ins. Redirects are checked separately. Approval times out after two minutes; a response times out after one.
 
+## Approve file reads
+
+Morsels can read files and list folders on your computer, but never write them. The same prompt asks first, showing the real path after links are resolved. **Allow Always** can remember the file (or the folder listing), its folder and subfolders, or the chat's project folder: the repository or folder the chat works in. Defaults are the file (for a listing, the folder and its subfolders), this Morsel, and this chat.
+
+Files in places that hold credentials or Copilot's own data, such as `~/.ssh` and `~/.copilot`, require approval every time. Files on other computers, devices, and system files are blocked. A Morsel can send what it reads to any site it is allowed to reach.
+
+A Morsel can also watch a file or folder, to be told when it changes while the Morsel runs. Watching is approved like a read, but a folder only by an approval for the folder and its subfolders or the project folder, and places that require approval every time can't be watched. Revoking the approval that allowed a watch stops it.
+
+To stop a watch yourself, use **Stop** on the Morsel's **Watching** tab, or on the canvas's **Watching** page, which lists every watch in the chat, including those of Morsels scrolled out of view. The Morsel is told the watch ended. Your approvals stay as they are, so the Morsel can start watching again.
+
 ## Review and revoke
 
-Move over or tab into a Morsel to reveal its bar. **Approvals** lists applicable permissions; **Trace** shows requests, decisions, timing, and errors. **Morsel** returns to the app, which keeps running while either panel is open.
+Move over or tab into a Morsel to reveal its bar. **Approvals** lists applicable permissions; **Watching** lists the files and folders it watches, with a count on the tab; **Trace** shows requests, decisions, timing, and errors. **Morsel** returns to the app, which keeps running while another tab is open.
 
 Revoke this Morsel's approvals below it. Revoke approvals for **any Morsel** on the canvas's **Approvals** page, which lists those that can apply in this workspace. Revocation affects future matching requests.
 
@@ -76,8 +86,9 @@ Trace does not record request or response bodies and clears when extensions rest
 ## Limits and privacy
 
 - Apps run only while the chat is open and restart after reopening or updating. Older offscreen apps can restart too; do not rely on saved app state or continuous background execution.
-- Morsels cannot read or write files or use browser storage. Stored app definitions, pictures, and approvals are local; removing a list entry does not delete them.
+- Morsels cannot write files or use browser storage. Stored app definitions, pictures, and approvals are local; removing a list entry does not delete them.
 - Cross-chat changes can take about 50 seconds to appear. Pinned tabs keep their original title. Pictures are approximate previews, not exact screenshots.
+- On Windows, while a Morsel watches a folder, the folder that contains it can't be renamed or moved. It's freed when the watch stops (you can stop it on the **Watching** tab or page), or within three minutes of the Morsel closing.
 
 ### Known risks
 

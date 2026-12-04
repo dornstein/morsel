@@ -96,8 +96,8 @@ export class MorselStore {
 
 	// Stores a new version made from the whole new HTML, or from edits applied in order to the
 	// current HTML. Each edit's `find` must appear exactly once. With `chat`, only the chat that
-	// owns the Morsel can change it.
-	update(id, { title, html, edits, chat }) {
+	// owns the Morsel can change it. `check`, if given, can refuse the new HTML by throwing.
+	update(id, { title, html, edits, chat, check }) {
 		return this.#change(id, current => {
 			if (!current) {
 				throw new Error(`There's no stored Morsel with ID ${id}.`);
@@ -111,11 +111,13 @@ export class MorselStore {
 			if (html === undefined && edits === undefined && title === undefined) {
 				throw new Error('Nothing to change: pass html, edits or title.');
 			}
+			const next = edits ? applyEdits(current.html, edits) : html ?? current.html;
+			check?.(next);
 			return {
 				...current,
 				version: current.version + 1,
 				title: title ?? current.title,
-				html: edits ? applyEdits(current.html, edits) : html ?? current.html,
+				html: next,
 				updated: new Date().toISOString(),
 			};
 		});

@@ -1,0 +1,366 @@
+<!-- Morsel network graph recipe template (recipes/network.md). Change only the JSON in #graph-data. -->
+<style>
+	body { padding: 10px 12px; }
+	.top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+	h1 { margin: 0; font-size: 14px; font-weight: 600; }
+	.note { margin: 2px 0 0; font-size: 12px; color: var(--color-text-secondary); }
+	.buttons { display: flex; gap: 6px; }
+	button {
+		font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+		color: var(--color-text-secondary); background: none; padding: 2px 8px;
+		border: 1px solid var(--color-border-primary, color-mix(in srgb, currentColor 25%, transparent));
+		border-radius: var(--border-radius-md, 4px);
+	}
+	button:hover { color: var(--color-text-primary); }
+	.graph {
+		height: 360px; overflow: hidden;
+		border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+		border-radius: var(--border-radius-md, 4px);
+	}
+	svg { display: block; width: 100%; height: 100%; cursor: grab; }
+	svg:active { cursor: grabbing; }
+	.edge { stroke: var(--color-text-secondary); stroke-opacity: 0.45; }
+	.edge-label { font-size: 10px; fill: var(--color-text-secondary); }
+	.arrow { fill: var(--color-text-secondary); fill-opacity: 0.7; }
+	.node { cursor: pointer; }
+	.node circle { stroke: var(--color-background-primary, transparent); stroke-width: 1.5px; }
+	.node text {
+		font-size: 11px; fill: var(--color-text-primary); pointer-events: none;
+		paint-order: stroke; stroke: var(--color-background-primary, transparent); stroke-width: 3px; stroke-linejoin: round;
+	}
+	.node.quiet text { display: none; }
+	.highlight .node.quiet.near text { display: inline; }
+	.highlight .faded { opacity: 0.12; }
+	.node.selected circle { stroke: var(--color-text-primary); stroke-width: 2.5px; }
+	.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; font-size: 12px; color: var(--color-text-secondary); }
+	.legend span::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; background: var(--swatch); }
+	.detail { margin: 6px 0 0; font-size: 12px; color: var(--color-text-secondary); min-height: 1.4em; }
+	.detail b { color: var(--color-text-primary); font-weight: 600; }
+	table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
+	th, td { padding: 3px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+	th { color: var(--color-text-secondary); font-weight: 600; }
+	.error { margin: 8px 0 0; font-size: 12px; color: var(--color-text-danger); white-space: pre-wrap; }
+</style>
+<div class="top">
+	<div>
+		<h1 id="title"></h1>
+		<p class="note" id="note" hidden></p>
+	</div>
+	<div class="buttons">
+		<button id="reset" type="button">Reset view</button>
+		<button id="toggle" type="button" aria-expanded="false" aria-controls="list">Show list</button>
+	</div>
+</div>
+<div class="graph" id="graph"><svg id="svg" role="img"></svg></div>
+<div class="legend" id="legend"></div>
+<p class="detail" id="detail"></p>
+<div id="list" hidden></div>
+<p class="error" id="error" role="alert" hidden></p>
+
+<script type="application/json" id="graph-data">
+{
+	"title": "Morsel extension modules",
+	"note": "Imports between the extension's own modules",
+	"directed": true,
+	"nodes": [
+		{ "id": "extension", "label": "extension.mjs", "group": "Entry" },
+		{ "id": "server", "label": "server.js", "group": "Server" },
+		{ "id": "morsels", "label": "morsels.mjs", "group": "Storage" },
+		{ "id": "history", "label": "history.mjs", "group": "Storage" },
+		{ "id": "grants", "label": "grants.mjs", "group": "Storage" },
+		{ "id": "requests", "label": "requests.mjs", "group": "Requests" },
+		{ "id": "web", "label": "web.mjs", "group": "Requests" },
+		{ "id": "libraries", "label": "libraries.mjs", "group": "Server" },
+		{ "id": "files", "label": "files.mjs", "group": "Storage" },
+		{ "id": "workspaces", "label": "workspaces.mjs", "group": "Storage" }
+	],
+	"edges": [
+		{ "from": "extension", "to": "server" },
+		{ "from": "extension", "to": "morsels" },
+		{ "from": "extension", "to": "history" },
+		{ "from": "extension", "to": "grants" },
+		{ "from": "extension", "to": "requests" },
+		{ "from": "extension", "to": "web" },
+		{ "from": "extension", "to": "libraries" },
+		{ "from": "extension", "to": "workspaces" },
+		{ "from": "server", "to": "libraries" },
+		{ "from": "history", "to": "files" },
+		{ "from": "history", "to": "morsels" },
+		{ "from": "grants", "to": "files" },
+		{ "from": "morsels", "to": "files" },
+		{ "from": "morsels", "to": "grants" },
+		{ "from": "requests", "to": "grants" }
+	]
+}
+</script>
+<script data-morsel-library="d3@7"></script>
+<script>
+(() => {
+	// Medium-brightness colours that read on light and dark editor themes.
+	const PALETTE = ['#3794ff', '#e5a13a', '#2fb380', '#c86bd6', '#e8555a', '#3fbdc8', '#a8a24a', '#8b8fe8'];
+	// Past this many nodes, only the best-connected keep their labels until highlighted.
+	const LABELLED = 40;
+	const HEIGHT = 360;
+	const spec = JSON.parse(document.getElementById('graph-data').textContent);
+	const directed = spec.directed !== false;
+	const nodes = (spec.nodes ?? []).map(node => ({ ...node, id: String(node.id), label: String(node.label ?? node.id) }));
+	const byId = new Map(nodes.map(node => [node.id, node]));
+	const box = document.getElementById('graph');
+
+	function fail(text) {
+		const error = document.getElementById('error');
+		error.textContent = text;
+		error.hidden = false;
+		for (const id of ['graph', 'legend', 'detail']) {
+			document.getElementById(id).hidden = true;
+		}
+		document.querySelector('.buttons').hidden = true;
+	}
+
+	function problems() {
+		const found = [];
+		if (!nodes.length) {
+			found.push('There are no nodes.');
+		}
+		if (byId.size !== nodes.length) {
+			found.push('Node ids must be unique.');
+		}
+		for (const edge of spec.edges ?? []) {
+			for (const end of [edge.from, edge.to]) {
+				if (!byId.has(String(end))) {
+					found.push(`An edge names "${end}", which isn't a node id.`);
+				}
+			}
+		}
+		return [...new Set(found)];
+	}
+
+	document.getElementById('title').textContent = spec.title ?? '';
+	if (spec.note) {
+		const note = document.getElementById('note');
+		note.textContent = spec.note;
+		note.hidden = false;
+	}
+	if (typeof d3 === 'undefined') {
+		fail('The d3 library didn\'t load.');
+		return;
+	}
+	const wrong = problems();
+	if (wrong.length) {
+		fail(wrong.join('\n'));
+		return;
+	}
+	const svg = d3.select('#svg');
+
+	// Self-loops are listed but not drawn.
+	const links = (spec.edges ?? []).map(edge => ({ source: byId.get(String(edge.from)), target: byId.get(String(edge.to)), label: edge.label }));
+	const drawn = links.filter(link => link.source !== link.target);
+	const outgoing = new Map(nodes.map(node => [node, []]));
+	const incoming = new Map(nodes.map(node => [node, []]));
+	for (const link of links) {
+		outgoing.get(link.source).push(link);
+		incoming.get(link.target).push(link);
+	}
+	const groups = [...new Set(nodes.map(node => node.group).filter(group => group !== undefined && group !== null && group !== ''))];
+	const color = node => PALETTE[Math.max(0, groups.indexOf(node.group)) % PALETTE.length];
+	for (const node of nodes) {
+		node.degree = outgoing.get(node).length + incoming.get(node).length;
+		node.r = Math.min(14, 5 + Math.sqrt(node.degree) * 2);
+	}
+	const labelledIds = new Set([...nodes].sort((a, b) => b.degree - a.degree).slice(0, LABELLED).map(node => node.id));
+
+	svg.attr('aria-label', `${spec.title ?? 'Network graph'}: ${nodes.length} nodes and ${links.length} connections. Use Show list for the connections.`);
+	const arrowId = 'arrow';
+	svg.append('defs').append('marker')
+		.attr('id', arrowId).attr('viewBox', '0 -4 8 8').attr('refX', 8).attr('refY', 0)
+		.attr('markerWidth', 7).attr('markerHeight', 7).attr('orient', 'auto')
+		.append('path').attr('class', 'arrow').attr('d', 'M0,-4L8,0L0,4');
+	const scene = svg.append('g');
+	const edgeLines = scene.append('g').selectAll('line').data(drawn).join('line')
+		.attr('class', 'edge')
+		.attr('marker-end', directed ? `url(#${arrowId})` : null);
+	const edgeLabels = scene.append('g').selectAll('text').data(drawn.length <= 30 ? drawn.filter(link => link.label) : []).join('text')
+		.attr('class', 'edge-label').attr('text-anchor', 'middle').text(link => link.label);
+	const nodeGroups = scene.append('g').selectAll('g').data(nodes).join('g')
+		.attr('class', node => `node${labelledIds.has(node.id) ? '' : ' quiet'}`)
+		.attr('tabindex', 0)
+		.attr('role', 'button')
+		.attr('aria-label', node => node.label);
+	nodeGroups.append('circle').attr('r', node => node.r).attr('fill', color);
+	nodeGroups.append('text').attr('x', node => node.r + 4).attr('dy', '0.35em').text(node => node.label);
+	nodeGroups.append('title').text(node => node.detail ? `${node.label}: ${node.detail}` : node.label);
+
+	const simulation = d3.forceSimulation(nodes)
+		.force('link', d3.forceLink(drawn).distance(90).strength(0.5))
+		.force('charge', d3.forceManyBody().strength(-280))
+		// Room for each node's label, which sits to its right.
+		.force('collide', d3.forceCollide(node => node.r + 8 + Math.min(70, node.label.length * 3.3)))
+		.force('x', d3.forceX().strength(0.05))
+		.force('y', d3.forceY().strength(0.08))
+		.stop();
+	// Settle the layout before drawing it, so it doesn't jiggle into place.
+	for (let tick = 0; tick < 300; tick++) {
+		simulation.tick();
+	}
+
+	// Edges end at the edge of the node they point to, so arrows show.
+	function position() {
+		edgeLines.each(function (link) {
+			const dx = link.target.x - link.source.x;
+			const dy = link.target.y - link.source.y;
+			const length = Math.hypot(dx, dy) || 1;
+			const end = directed ? link.target.r + 2 : 0;
+			d3.select(this)
+				.attr('x1', link.source.x).attr('y1', link.source.y)
+				.attr('x2', link.target.x - dx / length * end).attr('y2', link.target.y - dy / length * end);
+		});
+		edgeLabels.attr('x', link => (link.source.x + link.target.x) / 2).attr('y', link => (link.source.y + link.target.y) / 2 - 3);
+		nodeGroups.attr('transform', node => `translate(${node.x},${node.y})`);
+	}
+	simulation.on('tick', position);
+	position();
+
+	const zoom = d3.zoom().scaleExtent([0.15, 4]).on('zoom', event => scene.attr('transform', event.transform));
+	svg.call(zoom).on('dblclick.zoom', null);
+
+	// Zooms to show the whole graph, without enlarging a small one much.
+	function fit() {
+		const width = box.clientWidth;
+		const [minX, maxX] = d3.extent(nodes, node => node.x);
+		const [minY, maxY] = d3.extent(nodes, node => node.y);
+		const pad = 60;
+		const scale = Math.min(1.4, width / (maxX - minX + pad * 2 || 1), HEIGHT / (maxY - minY + pad * 2 || 1));
+		const transform = d3.zoomIdentity.translate(width / 2, HEIGHT / 2).scale(scale).translate(-(minX + maxX) / 2, -(minY + maxY) / 2);
+		svg.call(zoom.transform, transform);
+	}
+
+	nodeGroups.call(d3.drag()
+		.on('start', (event, node) => {
+			if (!event.active) {
+				simulation.alphaTarget(0.2).restart();
+			}
+			node.fx = node.x;
+			node.fy = node.y;
+		})
+		.on('drag', (event, node) => {
+			node.fx = event.x;
+			node.fy = event.y;
+		})
+		.on('end', (event, node) => {
+			if (!event.active) {
+				simulation.alphaTarget(0);
+			}
+			node.fx = null;
+			node.fy = null;
+		}));
+
+	const detail = document.getElementById('detail');
+	const HINT = 'Hover or click a node to see its connections. Drag to move one; scroll to zoom.';
+	let selected;
+
+	function describe(node) {
+		const names = list => [...new Set(list)].join(', ') || 'none';
+		const parts = directed
+			? [`points to ${names(outgoing.get(node).map(link => link.target.label))}`, `pointed to by ${names(incoming.get(node).map(link => link.source.label))}`]
+			: [`connected to ${names([...outgoing.get(node).map(link => link.target.label), ...incoming.get(node).map(link => link.source.label)])}`];
+		detail.replaceChildren();
+		const name = document.createElement('b');
+		name.textContent = node.label;
+		detail.append(name, `${node.detail ? ` (${node.detail})` : ''}: ${parts.join('; ')}.`);
+	}
+
+	function highlight(node) {
+		if (!node) {
+			svg.classed('highlight', false);
+			nodeGroups.classed('faded', false).classed('near', false);
+			edgeLines.classed('faded', false);
+			edgeLabels.classed('faded', false);
+			detail.textContent = HINT;
+			return;
+		}
+		const near = new Set([node, ...outgoing.get(node).map(link => link.target), ...incoming.get(node).map(link => link.source)]);
+		svg.classed('highlight', true);
+		nodeGroups.classed('faded', each => !near.has(each)).classed('near', each => near.has(each));
+		edgeLines.classed('faded', link => link.source !== node && link.target !== node);
+		edgeLabels.classed('faded', link => link.source !== node && link.target !== node);
+		describe(node);
+	}
+
+	nodeGroups
+		.on('mouseenter', (_, node) => highlight(node))
+		.on('mouseleave', () => highlight(selected))
+		.on('click', (event, node) => {
+			event.stopPropagation();
+			selected = selected === node ? undefined : node;
+			nodeGroups.classed('selected', each => each === selected);
+			highlight(selected);
+		})
+		.on('keydown', (event, node) => {
+			if (event.key === 'Enter' || event.key === ' ') {
+				event.preventDefault();
+				selected = selected === node ? undefined : node;
+				nodeGroups.classed('selected', each => each === selected);
+				highlight(selected);
+			}
+		});
+	svg.on('click', () => {
+		selected = undefined;
+		nodeGroups.classed('selected', false);
+		highlight(undefined);
+	});
+
+	const legend = document.getElementById('legend');
+	for (const group of groups) {
+		const item = document.createElement('span');
+		item.style.setProperty('--swatch', PALETTE[groups.indexOf(group) % PALETTE.length]);
+		item.textContent = group;
+		legend.append(item);
+	}
+	legend.hidden = groups.length < 2;
+
+	const table = document.createElement('table');
+	const row = (cells, header) => {
+		const tr = document.createElement('tr');
+		for (const cell of cells) {
+			const td = document.createElement(header ? 'th' : 'td');
+			td.textContent = cell;
+			tr.append(td);
+		}
+		table.append(tr);
+	};
+	row(directed ? ['Node', 'Points to', 'Pointed to by'] : ['Node', 'Connected to'], true);
+	for (const node of [...nodes].sort((a, b) => a.label.localeCompare(b.label))) {
+		const out = outgoing.get(node).map(link => link.label ? `${link.target.label} (${link.label})` : link.target.label);
+		const into = incoming.get(node).map(link => link.label ? `${link.source.label} (${link.label})` : link.source.label);
+		row(directed ? [node.label, out.join(', ') || '—', into.join(', ') || '—'] : [node.label, [...out, ...into].join(', ') || '—']);
+	}
+	document.getElementById('list').append(table);
+
+	highlight(undefined);
+	fit();
+	document.getElementById('reset').addEventListener('click', () => {
+		selected = undefined;
+		nodeGroups.classed('selected', false);
+		highlight(undefined);
+		fit();
+	});
+	const toggle = document.getElementById('toggle');
+	toggle.addEventListener('click', () => {
+		const list = document.getElementById('list');
+		list.hidden = !list.hidden;
+		toggle.setAttribute('aria-expanded', String(!list.hidden));
+		toggle.textContent = list.hidden ? 'Show list' : 'Hide list';
+	});
+
+	// Refit when the Morsel's width changes, in the next frame: changing the page inside the
+	// observer's callback would make the browser report a loop.
+	let width = box.clientWidth;
+	new ResizeObserver(([entry]) => {
+		const next = Math.round(entry.contentRect.width);
+		if (next !== width) {
+			width = next;
+			requestAnimationFrame(fit);
+		}
+	}).observe(box);
+})();
+</script>

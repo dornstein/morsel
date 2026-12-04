@@ -1,0 +1,226 @@
+<!-- Morsel chart recipe template (recipes/chart.md). Change only the JSON in #chart-data. -->
+<style>
+	body { padding: 12px 14px 10px; }
+	.top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+	h1 { margin: 0; font-size: 14px; font-weight: 600; }
+	.note { margin: 2px 0 0; font-size: 12px; color: var(--color-text-secondary); }
+	button {
+		font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer;
+		color: var(--color-text-secondary); background: none; padding: 2px 8px;
+		border: 1px solid var(--color-border-primary, color-mix(in srgb, currentColor 25%, transparent));
+		border-radius: var(--border-radius-md, 4px);
+	}
+	button:hover { color: var(--color-text-primary); }
+	.chart { position: relative; height: 240px; }
+	/* A long horizontal bar chart scrolls rather than squeezing its bars and dropping labels. */
+	.scroll { max-height: 400px; overflow-y: auto; }
+	table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
+	th, td { padding: 3px 8px; text-align: right; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); }
+	th:first-child, td:first-child { text-align: left; }
+	th { color: var(--color-text-secondary); font-weight: 600; }
+	.error { margin: 8px 0 0; font-size: 12px; color: var(--color-text-danger); }
+</style>
+<div class="top">
+	<div>
+		<h1 id="title"></h1>
+		<p class="note" id="note" hidden></p>
+	</div>
+	<button id="toggle" type="button" aria-expanded="false" aria-controls="data-table">Show data</button>
+</div>
+<div class="scroll"><div class="chart" id="chart-box"><canvas id="chart" role="img"></canvas></div></div>
+<div id="data-table" hidden></div>
+<p class="error" id="error" role="alert" hidden></p>
+
+<script type="application/json" id="chart-data">
+{
+	"kind": "bar",
+	"title": "Slowest test files",
+	"note": "From the test run in this chat",
+	"labels": ["history.test.mjs", "server.test.mjs", "shell.test.mjs"],
+	"series": [{ "name": "Time", "values": [1677.3, 901.9, 502.8] }],
+	"x": { "label": "File" },
+	"y": { "label": "Time", "unit": "ms" }
+}
+</script>
+<script data-morsel-library="chart.js@4"></script>
+<script>
+(() => {
+	// Medium-brightness colours that read on light and dark editor themes.
+	const PALETTE = ['#3794ff', '#e5a13a', '#2fb380', '#c86bd6', '#e8555a', '#3fbdc8', '#a8a24a', '#8b8fe8'];
+	const spec = JSON.parse(document.getElementById('chart-data').textContent);
+	const series = spec.series ?? [];
+	const kind = spec.kind ?? 'bar';
+	const round = kind === 'pie' || kind === 'doughnut';
+	const horizontal = kind === 'bar' && spec.horizontal === true;
+	const stacked = spec.stacked === true && (kind === 'bar' || kind === 'area');
+	const canvas = document.getElementById('chart');
+	let chart;
+
+	const css = (name, fallback) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+	const unit = axis => spec[axis]?.unit ? ` ${spec[axis].unit}` : '';
+	const format = (value, axis = 'y') => value === null || value === undefined ? '—' : `${Number(value).toLocaleString()}${unit(axis)}`;
+
+	function fail(text) {
+		const error = document.getElementById('error');
+		error.textContent = text;
+		error.hidden = false;
+	}
+
+	function problem() {
+		if (!['bar', 'line', 'area', 'pie', 'doughnut', 'scatter'].includes(kind)) {
+			return `Unknown chart kind "${kind}".`;
+		}
+		if (!series.length) {
+			return 'There is no data to chart.';
+		}
+		if (kind === 'scatter') {
+			return series.some(each => !Array.isArray(each.points)) ? 'Each scatter series needs points.' : undefined;
+		}
+		if (round && series.length !== 1) {
+			return 'A pie or doughnut chart takes one series.';
+		}
+		const bad = series.find(each => !Array.isArray(each.values) || each.values.length !== (spec.labels ?? []).length);
+		return bad ? `The "${bad.name}" series needs one value for each label.` : undefined;
+	}
+
+	function datasets() {
+		if (round) {
+			return [{
+				label: series[0].name,
+				data: series[0].values,
+				backgroundColor: spec.labels.map((_, index) => PALETTE[index % PALETTE.length]),
+				borderColor: css('--color-background-primary', 'transparent'),
+				borderWidth: 2,
+			}];
+		}
+		return series.map((each, index) => {
+			const color = PALETTE[index % PALETTE.length];
+			const area = kind === 'area';
+			return {
+				label: each.name,
+				data: kind === 'scatter' ? each.points.map(([x, y]) => ({ x, y })) : each.values,
+				backgroundColor: area ? `${color}40` : color,
+				borderColor: color,
+				borderWidth: kind === 'bar' ? 0 : 2,
+				borderRadius: kind === 'bar' ? 3 : 0,
+				pointRadius: kind === 'scatter' ? 3 : 2,
+				fill: area ? (stacked && index > 0 ? '-1' : 'origin') : false,
+			};
+		});
+	}
+
+	// `which` is the axis in the data: x for labels, y for values.
+	function axis(which, text, grid) {
+		const { label, unit: axisUnit } = spec[which] ?? {};
+		return {
+			stacked,
+			beginAtZero: which === 'y' && kind !== 'scatter',
+			title: { display: Boolean(label), text: `${label ?? ''}${axisUnit ? ` (${axisUnit})` : ''}`, color: text },
+			ticks: { color: text, maxRotation: 0, autoSkip: !(horizontal && which === 'x') },
+			// Lines across the values help read them; lines between categories only add clutter.
+			grid: { color: grid, drawTicks: false, display: which === 'y' || kind === 'scatter' },
+			border: { display: false },
+		};
+	}
+
+	function draw() {
+		const text = css('--color-text-secondary', '#888');
+		const grid = css('--color-border-primary', 'rgba(128, 128, 128, 0.25)');
+		Chart.defaults.font.family = css('--font-sans', 'sans-serif');
+		Chart.defaults.font.size = 12;
+		Chart.defaults.color = text;
+		// A horizontal bar chart draws the values along its x axis.
+		const scales = round ? {} : horizontal
+			? { x: axis('y', text, grid), y: axis('x', text, grid) }
+			: { x: axis('x', text, grid), y: axis('y', text, grid) };
+		chart?.destroy();
+		chart = new Chart(canvas, {
+			type: kind === 'area' ? 'line' : kind,
+			data: { labels: kind === 'scatter' ? undefined : spec.labels, datasets: datasets() },
+			options: {
+				responsive: true,
+				maintainAspectRatio: false,
+				animation: { duration: 250 },
+				indexAxis: horizontal ? 'y' : 'x',
+				interaction: { mode: round || kind === 'scatter' ? 'nearest' : 'index', intersect: round || kind === 'scatter' },
+				scales,
+				plugins: {
+					legend: { display: series.length > 1 || round, position: 'bottom', labels: { boxWidth: 10, boxHeight: 10, color: text } },
+					tooltip: {
+						callbacks: {
+							label: context => {
+								if (kind === 'scatter') {
+									return `${context.dataset.label}: ${format(context.raw.x, 'x')}, ${format(context.raw.y)}`;
+								}
+								if (round) {
+									const total = context.dataset.data.reduce((sum, value) => sum + (Number(value) || 0), 0);
+									const share = total ? ` (${(context.raw / total * 100).toFixed(1)}%)` : '';
+									return `${context.label}: ${format(context.raw)}${share}`;
+								}
+								return `${context.dataset.label}: ${format(horizontal ? context.parsed.x : context.parsed.y)}`;
+							},
+						},
+					},
+				},
+			},
+		});
+		canvas.setAttribute('aria-label', `${spec.title ?? 'Chart'}: ${kind} chart. Use Show data for the values.`);
+	}
+
+	function table() {
+		const element = document.createElement('table');
+		const row = (cells, header) => {
+			const tr = document.createElement('tr');
+			for (const cell of cells) {
+				const td = document.createElement(header ? 'th' : 'td');
+				td.textContent = cell;
+				tr.append(td);
+			}
+			element.append(tr);
+		};
+		if (kind === 'scatter') {
+			row(['Series', spec.x?.label ?? 'x', spec.y?.label ?? 'y'], true);
+			for (const each of series) {
+				for (const [x, y] of each.points) {
+					row([each.name, format(x, 'x'), format(y)]);
+				}
+			}
+		} else {
+			row([spec.x?.label ?? '', ...series.map(each => each.name)], true);
+			spec.labels.forEach((label, index) => row([label, ...series.map(each => format(each.values[index]))]));
+		}
+		document.getElementById('data-table').replaceChildren(element);
+	}
+
+	document.getElementById('title').textContent = spec.title ?? '';
+	if (spec.note) {
+		const note = document.getElementById('note');
+		note.textContent = spec.note;
+		note.hidden = false;
+	}
+	const wrong = problem();
+	if (wrong) {
+		fail(wrong);
+		return;
+	}
+	if (typeof Chart === 'undefined') {
+		fail('The chart library didn\'t load.');
+		return;
+	}
+	if (horizontal) {
+		// Room for every label: 22px a bar, plus the value axis.
+		document.getElementById('chart-box').style.height = `${Math.max(160, spec.labels.length * 22 + 56)}px`;
+	}
+	table();
+	draw();
+	window.addEventListener('morsel-theme', draw);
+
+	const toggle = document.getElementById('toggle');
+	toggle.addEventListener('click', () => {
+		const box = document.getElementById('data-table');
+		box.hidden = !box.hidden;
+		toggle.setAttribute('aria-expanded', String(!box.hidden));
+		toggle.textContent = box.hidden ? 'Show data' : 'Hide data';
+	});
+})();
+</script>

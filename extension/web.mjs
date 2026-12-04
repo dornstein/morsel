@@ -52,6 +52,7 @@ export async function classifyWeb({ method, url, headers, body, redirectedFrom }
 			...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
 			...(body !== undefined ? ['', body] : []),
 		].join('\n'),
+		copy: { text: target.href, what: 'URL' },
 	};
 	const block = reason => ({ verdict: 'block', reason, display, scopes: [] });
 
@@ -89,7 +90,7 @@ export async function classifyWeb({ method, url, headers, body, redirectedFrom }
 		checked,
 		scopes: [
 			{ key: `url:${method} ${target.href}`, label: `${method} requests to ${target.href}` },
-			{ key: `origin:${target.origin}`, label: `Any request to ${target.origin}` },
+			{ key: `origin:${target.origin}`, label: `Any request to ${target.origin}`, default: true },
 			...(site ? [{ key: `site:${site}`, label: `Any https request to ${site} and its subdomains` }] : []),
 		],
 	};

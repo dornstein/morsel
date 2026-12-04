@@ -31,6 +31,9 @@ class Node {
 	setAttribute(name, value) {
 		this.attributes[name] = value;
 	}
+	removeAttribute(name) {
+		delete this.attributes[name];
+	}
 	append(...nodes) {
 		this.children.push(...nodes);
 	}
@@ -83,7 +86,7 @@ class Node {
 	}
 }
 
-function shell(page, { clipboard, copyCommand = () => false } = {}) {
+function shell(page, { clipboard, copyCommand = () => false, scripts = [] } = {}) {
 	const handlers = {};
 	const messages = [];
 	const boxes = new Map();
@@ -99,7 +102,7 @@ function shell(page, { clipboard, copyCommand = () => false } = {}) {
 		observe() {}
 	}
 	const parsed = {
-		querySelectorAll: () => [],
+		querySelectorAll: selector => selector === 'script[data-morsel-library]' ? scripts.filter(each => each.dataset.morselLibrary !== undefined) : scripts,
 		body: { append() {} },
 		head: { prepend() {} },
 		createElement: tag => new Node(tag),
@@ -197,6 +200,26 @@ test('a page whose show tool refused says why, and stops running the Morsel and 
 	assert.equal(app.calls('morsel_version').length, 2);
 });
 
+test("each library the Morsel asks for goes in its placeholder before the frame starts, and a missing one is an error", async () => {
+	const placeholder = new Node('script');
+	placeholder.dataset.morselLibrary = 'd3@7';
+	placeholder.setAttribute('src', 'https://cdn.example/d3.js');
+	const app = shell({ id: ID, title: 'Graph' }, { scripts: [placeholder, new Node('script')] });
+	app.ready();
+	app.reply({ id: app.messages[0].id, result: {} });
+	await tick();
+	app.reply({ id: app.calls('morsel_version')[0].id, result: toolText({ version: 1, title: 'Graph', html: '<svg></svg>', libraries: { 'd3@7': 'window.d3 = {};' } }) });
+	await tick();
+	assert.equal(placeholder.textContent, 'window.d3 = {};');
+	assert.equal(placeholder.attributes.src, undefined);
+	assert.equal(app.frames.length, 1);
+
+	app.reply({ id: app.calls('morsel_version')[1].id, result: toolText({ version: 2, title: 'Graph', html: '<svg></svg>', libraries: { 'd3@7': null } }) });
+	await tick();
+	assert.equal(app.frames.length, 1);
+	assert.equal(app.boxes.get('morsel-error').textContent, 'This Morsel needs the "d3@7" library, which this version of Morsel doesn\'t have.');
+});
+
 test("the Morsel runs in a frame without the page's origin, and its request's prompt shows on the page", async () => {
 	const app = await shownMorsel();
 	const [frame] = app.frames;
@@ -247,14 +270,14 @@ test("the Morsel runs in a frame without the page's origin, and its request's pr
 	const response = { url: 'http://example.com/data', status: 200, statusText: 'OK', headers: [], body: 'aGk=' };
 	app.reply({ id: app.calls('fetch')[0].id, result: toolText(response) });
 	await tick();
-	const fetched = frame.posted.find(message => message.type === 'fetched');
+	const fetched = frame.posted.find(message => message.type === 'reply');
 	assert.equal(fetched.id, 7);
 	assert.equal(fetched.reply.body, 'aGk=');
 });
 
 const webScopes = [
 	{ key: 'url:GET https://example.com/data', label: 'GET requests to https://example.com/data' },
-	{ key: 'origin:https://example.com', label: 'Any request to https://example.com' },
+	{ key: 'origin:https://example.com', label: 'Any request to https://example.com', default: true },
 	{ key: 'site:example.com', label: 'Any https request to example.com and its subdomains' },
 ];
 
@@ -264,7 +287,7 @@ async function promptedMorsel(options, prompt = {}) {
 	await tick();
 	app.reply({ id: app.calls('morsel_watch')[0].id, result: toolText({ version: 'v1', activity: [], approvals: [], prompts: [{
 		id: 'prompt-1', kind: 'web', verdict: 'ask-sticky',
-		display: { title: 'GET https://example.com/data' },
+		display: { title: 'GET https://example.com/data', copy: { text: 'https://example.com/data', what: 'URL' } },
 		scopes: webScopes, from: { morsel: ID }, ...prompt,
 	}] }) });
 	await tick();
@@ -342,7 +365,7 @@ test('Copy uses the full URL without the method and exposes it in the trimmed ta
 	const url = `https://example.com/data?query=${'long'.repeat(100)}`;
 	const copied = [];
 	const app = await promptedMorsel({ clipboard: { writeText: async text => copied.push(text) } }, {
-		display: { title: `GET ${url}` },
+		display: { title: `GET ${url}`, copy: { text: url, what: 'URL' } },
 	});
 	const [card] = app.prompts.children;
 	const target = card.find('div', `GET ${url}`);
@@ -381,14 +404,103 @@ test('clipboard refusal is explicit; hosts without Clipboard API use the user-ac
 	}
 });
 
+test("a file read from the frame goes to the morsel_files tool, and its prompt offers the file's scopes and copies its path", async () => {
+	const copied = [];
+	const app = await shownMorsel({ clipboard: { writeText: async text => copied.push(text) } });
+	const [frame] = app.frames;
+	app.fromFrame({ type: 'files', id: 3, action: 'read', path: '~/notes.txt' });
+	await tick();
+	const [call] = app.calls('morsel_files');
+	assert.equal(call.params.arguments.action, 'read');
+	assert.equal(call.params.arguments.path, '~/notes.txt');
+	assert.equal(call.params.arguments.from.morsel, ID);
+	assert.equal(typeof call.params.arguments.caller, 'string');
+
+	const scopes = [
+		{ key: 'file:/home/me/notes.txt', label: 'Reading /home/me/notes.txt', default: true },
+		{ key: 'folder:/home/me', label: 'Reading and listing in /home/me and its subfolders' },
+	];
+	app.reply({ id: app.calls('morsel_watch')[0].id, result: toolText({ version: 'v1', activity: [], approvals: [], prompts: [{
+		id: 'prompt-1', kind: 'file', verdict: 'ask-sticky',
+		display: { title: 'Read /home/me/notes.txt', copy: { text: '/home/me/notes.txt', what: 'path' } },
+		scopes, from: { morsel: ID },
+	}] }) });
+	await tick();
+	const [card] = app.prompts.children;
+	assert.ok(card.find('h2', 'Allow this file access?'));
+	const panel = card.children.find(node => node.className === 'scope-panel');
+	assert.equal(panel.children[0].children[1].value, scopes[0].key);
+	const copy = card.find('button', 'Copy');
+	assert.equal(copy.title, 'Copy path');
+	await copy.listeners.click();
+	assert.deepEqual(copied, ['/home/me/notes.txt']);
+
+	app.reply({ id: call.id, result: toolText({ path: '/home/me/notes.txt', name: 'notes.txt', size: 2, modified: 1, type: 'text/plain', body: 'aGk=' }) });
+	await tick();
+	const reply = frame.posted.find(message => message.type === 'reply');
+	assert.equal(reply.id, 3);
+	assert.equal(reply.reply.name, 'notes.txt');
+});
+
+test("a frame's file watches share one waiting morsel_file_changes call, whose changes go to the frame, and a new version stops the old frame's watches", async () => {
+	const app = await shownMorsel();
+	const [first] = app.frames;
+	const watchFrom = async (id, path, watch) => {
+		app.fromFrame({ type: 'files', id, action: 'watch', path });
+		await tick();
+		const call = app.calls('morsel_files').at(-1);
+		assert.equal(call.params.arguments.action, 'watch');
+		return { call, answer: async () => {
+			app.reply({ id: call.id, result: toolText({ watch, path: `/p/${path}`, kind: 'folder' }) });
+			await tick();
+		} };
+	};
+	const docs = await watchFrom(1, 'docs', 'w1');
+	const caller = docs.call.params.arguments.caller;
+	// What the page sent, as plain values outside its context.
+	const changesCalls = () => JSON.parse(JSON.stringify(app.calls('morsel_file_changes').map(call => call.params.arguments)));
+	const posted = (target, type) => JSON.parse(JSON.stringify(target.posted.filter(message => message.type === type)));
+	await docs.answer();
+	await (await watchFrom(2, 'notes', 'w2')).answer();
+	assert.deepEqual(posted(first, 'reply').map(message => message.reply.watch), ['w1', 'w2']);
+	assert.deepEqual(changesCalls(), [{ caller, wait: true }]);
+	const [wait] = app.calls('morsel_file_changes');
+
+	const changes = [{ watch: 'w1', path: '/p/docs/a.txt', kind: 'added' }];
+	app.reply({ id: wait.id, result: toolText({ changes, watching: 2 }) });
+	await tick();
+	assert.deepEqual(posted(first, 'file-changes'), [{ type: 'file-changes', changes }]);
+	const [, again] = app.calls('morsel_file_changes');
+	assert.deepEqual(changesCalls()[1], { caller, wait: true });
+
+	app.fromFrame({ type: 'files-stop', watch: 'w2' });
+	assert.deepEqual(changesCalls()[2], { caller, stop: ['w2'] });
+
+	// A watch the user allows after the frame was replaced is stopped, and so are the old frame's.
+	const late = await watchFrom(3, 'later', 'w3');
+	app.reply({ id: app.calls('morsel_version')[1].id, result: toolText({ version: 2, title: 'Clock', html: '<p>tock</p>' }) });
+	await tick();
+	assert.deepEqual(changesCalls()[3], { caller, stop: 'all' });
+	await late.answer();
+	assert.deepEqual(changesCalls()[4], { caller, stop: ['w3'] });
+
+	// The old frame's waiting call ends, and the new frame has no watches to follow.
+	app.reply({ id: again.id, result: toolText({ changes: [], watching: 0 }) });
+	await tick();
+	assert.equal(changesCalls().length, 5);
+	assert.deepEqual(posted(app.frames[1], 'file-changes'), []);
+});
+
 test("the bar below the Morsel switches between the Morsel, its approvals and a trace that follows changes while it shows", async () => {
 	const app = await shownMorsel();
 	// The bar's tabs are there from the start, so the page's height doesn't change later.
-	assert.equal(app.bar.children.length, 3);
+	assert.equal(app.bar.children.length, 4);
 	app.fromFrame({ type: 'size', height: 120 });
 	assert.equal(app.main.style['--morsel-height'], '120px');
 	const time = new Date().toISOString();
 	const view = { version: 'v1', prompts: [], activity: [
+		{ kind: 'library', action: 'loaded', status: 'loaded', what: 'chart.js@4', summary: 'chart.js 4.6.2, 208 KB', time },
+		{ kind: 'library', action: 'loaded', status: 'missing', what: 'd3@9', detail: 'This version of Morsel doesn\'t have this library, so the Morsel can\'t run.', time },
 		{ kind: 'morsel', action: 'shown', status: 'shown', title: 'Clock', time },
 		{ kind: 'web', chain: 'c1', what: 'GET https://time.example/now', status: 'ok', summary: 'HTTP 301 · 0 bytes', ms: 20, decision: 'You allowed it once', time },
 		{ kind: 'web', chain: 'c1', what: 'GET https://time.example/now/', status: 'failed', ms: 30, detail: 'TLS handshake failed', time },
@@ -398,10 +510,11 @@ test("the bar below the Morsel switches between the Morsel, its approvals and a 
 	] };
 	app.reply({ id: app.calls('morsel_watch')[0].id, result: toolText(view) });
 	await tick();
-	const [morselTab, approvalsTab, traceTab] = app.bar.children;
-	assert.deepEqual([morselTab, approvalsTab, traceTab].map(button => button.attributes['aria-selected']), ['true', 'false', 'false']);
+	const [morselTab, approvalsTab, watchingTab, traceTab] = app.bar.children;
+	assert.deepEqual([morselTab, approvalsTab, watchingTab, traceTab].map(button => button.attributes['aria-selected']), ['true', 'false', 'false', 'false']);
 	assert.equal(approvalsTab.children[0].textContent, '2');
 	assert.equal(approvalsTab.children[0].hidden, false);
+	assert.equal(watchingTab.children[0].hidden, true);
 	assert.equal(traceTab.children[0].hidden, false);
 	assert.equal(traceTab.attributes['aria-label'], 'Trace: the latest request was failed');
 	assert.equal(app.panel.hidden, true);
@@ -412,19 +525,27 @@ test("the bar below the Morsel switches between the Morsel, its approvals and a 
 	assert.equal(app.main.classList.contains('viewing-panel'), true);
 	assert.equal(app.panel.hidden, false);
 	const [list] = app.panel.children;
-	const [failed, redirect, shown] = list.children;
+	const [failed, redirect, shown, missing, loaded] = list.children;
 	assert.ok(failed.find('span', 'failed'));
 	assert.ok(failed.find('div', 'GET https://time.example/now/'));
 	assert.ok(failed.find('div', 'TLS handshake failed'));
 	assert.ok(redirect.find('span', 'HTTP 301 · 0 bytes'));
 	assert.ok(redirect.find('div', 'You allowed it once'));
 	assert.match(shown.text(), /Morsel shown: .*Clock/);
+	assert.match(loaded.text(), /Library loaded: .*chart\.js@4/);
+	assert.ok(loaded.find('span', 'chart.js 4.6.2, 208 KB'));
+	assert.equal(loaded.find('span', 'loaded'), undefined);
+	assert.match(missing.text(), /Library loaded: .*d3@9/);
+	assert.ok(missing.find('span', 'missing'));
+	assert.ok(missing.find('div', 'This version of Morsel doesn\'t have this library, so the Morsel can\'t run.'));
 	app.reply({ id: app.calls('morsel_watch')[1].id, result: toolText(view) });
 	await tick();
 	const follow = app.calls('morsel_watch')[2].params.arguments;
 	assert.equal(follow.version, 'v1');
 	assert.equal(follow.wait, true);
 
+	app.bar.listeners.keydown({ key: 'ArrowLeft', preventDefault() {} });
+	assert.equal(watchingTab.attributes['aria-selected'], 'true');
 	app.bar.listeners.keydown({ key: 'ArrowLeft', preventDefault() {} });
 	assert.equal(approvalsTab.attributes['aria-selected'], 'true');
 	assert.equal(approvalsTab.focused, true);
@@ -444,6 +565,43 @@ test("the bar below the Morsel switches between the Morsel, its approvals and a 
 	morselTab.listeners.click();
 	assert.equal(app.panel.hidden, true);
 	assert.equal(app.main.classList.contains('viewing-panel'), false);
+});
+
+test("the Watching tab counts the Morsel's watches and stops one, showing why it couldn't", async () => {
+	const app = await shownMorsel();
+	const view = { version: 'v1', prompts: [], activity: [], approvals: [], watching: [
+		{ id: 'w1', path: 'C:\\Users\\me\\notes' },
+		{ id: 'w2', path: 'C:\\Users\\me\\todo.md' },
+	] };
+	app.reply({ id: app.calls('morsel_watch')[0].id, result: toolText(view) });
+	await tick();
+	const watchingTab = app.bar.children[2];
+	assert.equal(watchingTab.children[0].textContent, '2');
+	assert.equal(watchingTab.children[0].hidden, false);
+	assert.equal(watchingTab.attributes['aria-label'], 'Watching: 2');
+
+	watchingTab.listeners.click();
+	await tick();
+	assert.ok(app.panel.find('div', 'C:\\Users\\me\\notes'));
+	const stops = app.panel.findAll('button', 'Stop');
+	assert.equal(stops.length, 2);
+	stops[1].listeners.click();
+	assert.equal(stops[1].disabled, true);
+	const call = app.calls('morsel_stop_watch')[0];
+	assert.deepEqual(JSON.parse(JSON.stringify(call.params.arguments)), { caller: app.calls('morsel_watch')[0].params.arguments.caller, morsel: ID, watch: 'w2' });
+	app.reply({ id: call.id, error: { message: 'Could not stop.' } });
+	await tick();
+	assert.ok(app.panel.find('div', 'Could not stop.'));
+	assert.equal(stops[1].disabled, false);
+
+	stops[0].listeners.click();
+	app.reply({ id: app.calls('morsel_stop_watch')[1].id, result: toolText('Stopped.') });
+	await tick();
+	app.reply({ id: app.calls('morsel_watch').at(-1).id, result: toolText({ ...view, version: 'v2', watching: [] }) });
+	await tick();
+	assert.equal(watchingTab.children[0].hidden, true);
+	assert.equal(watchingTab.attributes['aria-label'], 'Watching: 0');
+	assert.ok(app.panel.find('p', 'Not watching anything.'));
 });
 
 test("the page asks the frame for a picture after it starts, and saves only the PNG it asked for, for the version shown", async () => {
@@ -536,7 +694,7 @@ function frame() {
 		addEventListener: (name, handler) => handlers[`window:${name}`] = handler,
 	};
 	vm.runInNewContext(frameScript, {
-		URL, Headers, Response, Uint8Array, atob, Map, Set, Promise, Object,
+		URL, Headers, Response, File, Uint8Array, atob, Map, Set, Promise, Object,
 		ResizeObserver: class { observe() {} },
 		requestAnimationFrame: () => 0,
 		window,
@@ -569,7 +727,7 @@ test("morsel.fetch in the frame goes through the page around it and resolves wit
 	assert.equal(request.url, 'https://example.com/data');
 	assert.equal(request.method, 'GET');
 	assert.equal(request.headers.accept, 'text/plain');
-	app.fromShell({ type: 'fetched', id: request.id, reply: {
+	app.fromShell({ type: 'reply', id: request.id, reply: {
 		url: 'https://example.com/data',
 		status: 200,
 		statusText: 'OK',
@@ -581,8 +739,66 @@ test("morsel.fetch in the frame goes through the page around it and resolves wit
 	assert.equal(response.url, 'https://example.com/data');
 
 	const refused = app.morsel.fetch('https://example.com/other');
-	app.fromShell({ type: 'fetched', id: app.sent('fetch')[1].id, error: 'The user denied the request to https://example.com/other.' });
+	app.fromShell({ type: 'reply', id: app.sent('fetch')[1].id, error: 'The user denied the request to https://example.com/other.' });
 	await assert.rejects(refused, /denied/);
+});
+
+test('morsel.files in the frame goes through the page around it: read resolves with a File, list with entries', async () => {
+	const app = frame();
+	const reading = app.morsel.files.read('notes.txt');
+	const [read] = app.sent('files');
+	assert.equal(read.action, 'read');
+	assert.equal(read.path, 'notes.txt');
+	app.fromShell({ type: 'reply', id: read.id, reply: {
+		path: '/home/me/notes.txt', name: 'notes.txt', size: 5, modified: 1_700_000_000_000, type: 'text/plain',
+		body: Buffer.from('hello').toString('base64'),
+	} });
+	const file = await reading;
+	assert.equal(await file.text(), 'hello');
+	assert.deepEqual([file.name, file.type, file.lastModified, file.path], ['notes.txt', 'text/plain', 1_700_000_000_000, '/home/me/notes.txt']);
+
+	const listing = app.morsel.files.list();
+	const list = app.sent('files')[1];
+	assert.equal(list.action, 'list');
+	assert.equal(list.path, '.');
+	const entries = [{ name: 'notes.txt', kind: 'file', size: 5, modified: 1 }];
+	app.fromShell({ type: 'reply', id: list.id, reply: { path: '/home/me', entries } });
+	assert.deepEqual(await listing, entries);
+});
+
+test("morsel.files.watch in the frame calls each watch's function with its own changes until it ends, and its stop function stops it once", async () => {
+	const app = frame();
+	await assert.rejects(app.morsel.files.watch('docs'), { name: 'TypeError' });
+	const heard = { docs: [], notes: [] };
+	const start = async (path, watch) => {
+		const starting = app.morsel.files.watch(path, changes => heard[path].push(changes));
+		const request = app.sent('files').at(-1);
+		assert.deepEqual([request.action, request.path], ['watch', path]);
+		app.fromShell({ type: 'reply', id: request.id, reply: { watch, path: `/p/${path}`, kind: 'folder' } });
+		return starting;
+	};
+	const stopDocs = await start('docs', 'w1');
+	const stopNotes = await start('notes', 'w2');
+
+	app.fromShell({ type: 'file-changes', changes: [
+		{ watch: 'w1', path: '/p/docs/a.txt', kind: 'added' },
+		{ watch: 'w2', path: '/p/notes', kind: 'ended', reason: 'The approval that allowed it was revoked.' },
+		{ watch: 'w1', path: '/p/docs/b.txt', kind: 'removed' },
+		{ watch: 'w9', path: '/p/other', kind: 'changed' },
+	] });
+	await tick();
+	assert.deepEqual(JSON.parse(JSON.stringify(heard)), {
+		docs: [[{ path: '/p/docs/a.txt', kind: 'added' }, { path: '/p/docs/b.txt', kind: 'removed' }]],
+		notes: [[{ path: '/p/notes', kind: 'ended', reason: 'The approval that allowed it was revoked.' }]],
+	});
+
+	stopNotes();
+	stopDocs();
+	stopDocs();
+	assert.deepEqual(JSON.parse(JSON.stringify(app.sent('files-stop'))), [{ type: 'files-stop', watch: 'w1' }]);
+	app.fromShell({ type: 'file-changes', changes: [{ watch: 'w1', path: '/p/docs/c.txt', kind: 'added' }] });
+	await tick();
+	assert.equal(heard.docs.length, 1);
 });
 
 test('web links clicked in the frame, even nested or inserted later, go to the page around it', () => {

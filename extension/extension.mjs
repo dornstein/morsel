@@ -1,11 +1,11 @@
 // Morsel Copilot extension. The Copilot runtime starts one copy of this file for each chat.
 // It serves the Morsel MCP server (src/server.js) to the chat over HTTP on this computer, gives
 // each Morsel an ID, stores each Morsel's
-// latest version and its own approvals, sends the web requests Morsels ask for when the request
-// manager allows them, and keeps this chat's activity. It tells each Morsel page what to show
-// (its requests waiting for an answer, its activity and its approvals) and takes the user's
-// answers, and provides the Morsel canvas: the Morsels used in this chat's workspace, approvals
-// for any Morsel, and a help page.
+// latest version and its own approvals, sends the web requests and reads the files Morsels ask
+// for when the request manager allows them, and keeps this chat's activity. It tells each Morsel
+// page what to show (its requests waiting for an answer, its activity and its approvals) and
+// takes the user's answers, and provides the Morsel canvas: the Morsels used in this chat's
+// workspace, approvals for any Morsel, and a help page.
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -13,12 +13,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCanvas, joinSession } from '@github/copilot-sdk/extension';
+import { classifyFile, formatBytes, listChecked, readChecked, resolvePath } from './disk.mjs';
 import { GrantStore } from './grants.mjs';
 import { MorselHistory } from './history.mjs';
+import { LibraryFiles, checkLibraries } from './libraries.mjs';
 import { MorselStore, isMorselId, newMorselId, otherChat, shownInChat } from './morsels.mjs';
 import { RequestManager } from './requests.mjs';
+import { WatchManager } from './watches.mjs';
 import { classifyWeb, sendWeb } from './web.mjs';
-import { NO_WORKSPACE, workspaceOf } from './workspaces.mjs';
+import { NO_WORKSPACE, projectOf, workspaceOf } from './workspaces.mjs';
 import { startMorselServer } from '../src/server.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +33,7 @@ const SERVER_NAME = 'morsel';
 // list of every workspace. Tests set MORSEL_DATA_FOLDER to keep their own.
 const DATA_FOLDER = process.env.MORSEL_DATA_FOLDER || path.join(os.homedir(), '.copilot', 'morsel');
 const FETCH_TIMEOUT_MS = 60_000;
+const READ_TIMEOUT_MS = 60_000;
 const APPROVAL_TIMEOUT_MS = 120_000;
 const MAX_REDIRECTS = 10;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -37,15 +41,19 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const grants = new GrantStore(DATA_FOLDER);
 const morsels = new MorselStore(path.join(DATA_FOLDER, 'morsels'));
 const morselList = new MorselHistory(path.join(DATA_FOLDER, 'history.json'));
+// The libraries Morsels can use, which the build puts beside this file.
+const libraries = new LibraryFiles(path.join(here, 'libraries'));
 
 // The workspace this chat is in (workspaces.mjs), worked out from the folder the chat works in
-// and again whenever the chat moves to another folder.
+// and again whenever the chat moves to another folder, with that folder and its project folder,
+// where Morsels' file reads start.
 let workspaceCache;
 function currentWorkspace() {
 	workspaceCache ??= (async () => {
 		const session = await joined;
-		const folder = (await session.rpc.workspaces.getWorkspace().catch(() => undefined))?.workspace?.cwd;
-		return workspaceOf(folder ?? process.cwd());
+		const folder = (await session.rpc.workspaces.getWorkspace().catch(() => undefined))?.workspace?.cwd ?? process.cwd();
+		const [workspace, project] = await Promise.all([workspaceOf(folder), projectOf(folder)]);
+		return { ...workspace, folder, project };
 	})();
 	const found = workspaceCache;
 	found.catch(() => {
@@ -58,7 +66,16 @@ function currentWorkspace() {
 const workspaceKey = async () => (await currentWorkspace()).key;
 
 // The chat's ID is set once the extension has joined the chat.
-const requests = new RequestManager({ grants, morsels, workspace: workspaceKey, approvalTimeoutMs: APPROVAL_TIMEOUT_MS });
+const requests = new RequestManager({ grants, morsels, workspace: workspaceKey, approvalTimeoutMs: APPROVAL_TIMEOUT_MS, watches: () => watches.list() });
+// The Morsels' file watches. The Morsel's trace shows a watch that ends without the Morsel
+// stopping it, and its page shows the watches it has.
+const watches = new WatchManager({
+	onEnd: (watch, reason) => requests.record({ kind: 'file', morsel: watch.morsel, caller: watch.caller, what: `Watch ${watch.path}`, status: 'ended', detail: reason }),
+	onChange: () => requests.changed(),
+});
+// Why a watch the user stopped, from its Morsel's bar or the Morsel canvas, ended. The Morsel can
+// watch again.
+const STOPPED_BY_USER = 'You stopped it.';
 
 // The title each Morsel ID was shown with in this chat.
 const titles = new Map();
@@ -83,6 +100,7 @@ async function stored(id, missing) {
 // its workspace.
 async function create({ title, html }) {
 	const session = await joined;
+	checkLibraries(html);
 	// A Morsel's page loads it from the store, so a Morsel that can't be stored can't be shown.
 	const created = await morsels.create(newMorselId(), { title: String(title), html: String(html), owner: session.sessionId, workspace: await workspaceKey() });
 	titles.set(created.id, created.title);
@@ -117,7 +135,7 @@ async function show({ morsel }) {
 
 async function update({ morsel, title, html, edits }) {
 	const session = await joined;
-	const changed = await morsels.update(morsel, { title, html, edits, chat: session.sessionId });
+	const changed = await morsels.update(morsel, { title, html, edits, chat: session.sessionId, check: checkLibraries });
 	titles.set(changed.id, changed.title);
 	return brief(changed);
 }
@@ -181,10 +199,6 @@ async function sender(chat, from) {
 	return { chat, workspace: await workspaceKey(), morsel, morselTitle: titles.get(morsel) ?? claimed, stored };
 }
 
-function formatBytes(count) {
-	return count < 1024 ? `${count} bytes` : `${(count / 1024).toFixed(1)} KB`;
-}
-
 // The next request after a redirect, following the rules browsers use.
 function redirected(request, status, location) {
 	const url = new URL(location, request.url).href;
@@ -239,6 +253,95 @@ async function morselFetch({ url, method, headers, body, from, caller }, signal)
 	}
 }
 
+// Reads a file, lists a folder or starts watching a file or folder for a Morsel through the
+// request manager. A relative path is in the chat's folder. caller is the ID of the Morsel frame
+// that asked, which shows any prompt and gets a watch's changes.
+async function morselFiles({ action, path: given, from, caller }, signal) {
+	if (action !== 'read' && action !== 'list' && action !== 'watch') {
+		throw new Error(`morsel.files can't ${action}.`);
+	}
+	const frame = typeof caller === 'string' && caller ? caller : undefined;
+	if (action === 'watch' && frame === undefined) {
+		throw new Error('morsel.files.watch needs the Morsel frame that watches.');
+	}
+	const session = await joined;
+	const [claimed, { folder, project }] = await Promise.all([sender(session.sessionId, from), currentWorkspace()]);
+	const target = typeof given === 'string' ? resolvePath(given, { folder }) : '';
+	const request = {
+		kind: 'file',
+		action: { read: 'Read', list: 'List', watch: 'Watch' }[action],
+		target,
+		about: `the request to ${action} ${target}`,
+		from: claimed,
+		caller: frame,
+		chain: randomUUID(),
+	};
+	let classification;
+	return requests.run(
+		request,
+		{
+			classify: async () => {
+				classification = await classifyFile({ action, path: given, folder, project });
+				// Not asking the user about a watch the Morsel can't have.
+				if (action === 'watch' && classification.checked) {
+					watches.room(frame);
+				}
+				return classification;
+			},
+			execute: async (checked, cancel, { remembered }) => {
+				if (action === 'watch') {
+					// A watch allowed by a remembered approval ends when the approval is revoked.
+					const data = remembered ? { request, classification } : undefined;
+					return { result: await watches.add({ caller: frame, morsel: claimed.morsel, title: claimed.morselTitle, ...checked, data }), summary: 'watching' };
+				}
+				if (action === 'list') {
+					const result = await listChecked(checked, cancel, READ_TIMEOUT_MS);
+					return { result, summary: `${result.entries.length} ${result.entries.length === 1 ? 'entry' : 'entries'}` };
+				}
+				const { body, ...file } = await readChecked(checked, cancel, READ_TIMEOUT_MS);
+				return { result: { ...file, body: body.toString('base64') }, summary: formatBytes(file.size) };
+			},
+		},
+		signal,
+	);
+}
+
+// Revokes an approval, for any Morsel or with `morsel` one of its own, and ends the watches it
+// allowed that no other remembered approval covers.
+async function revokeApproval(id, morsel) {
+	await requests.revoke(id, morsel);
+	for (const watch of watches.list()) {
+		if (watch.data && !await requests.covered(watch.data.request, watch.data.classification)) {
+			watches.end(watch.id, 'The approval that allowed it was revoked.');
+		}
+	}
+}
+
+// This chat's file watches, for the Morsel canvas, by path: each { id, title, path }.
+function canvasWatches() {
+	return watches.list()
+		.map(({ id, morsel, title, path: watched }) => ({ id, title: titles.get(morsel) ?? title ?? '(untitled)', path: watched }))
+		.sort((a, b) => a.path.localeCompare(b.path) || a.title.localeCompare(b.title));
+}
+
+// The code of each library a version of a Morsel asks for, which its page puts in before it runs
+// that version. The Morsel's trace records each one, so its activity shows what it ran with.
+async function sendLibraries(morsel, html) {
+	const codes = await libraries.forPage(html);
+	for (const [name, code] of Object.entries(codes)) {
+		requests.record({
+			kind: 'library',
+			morsel,
+			action: 'loaded',
+			status: code === null ? 'missing' : 'loaded',
+			what: name,
+			summary: code === null ? undefined : await libraries.describe(name),
+			detail: code === null ? 'This version of Morsel doesn\'t have this library, so the Morsel can\'t run.' : undefined,
+		});
+	}
+	return codes;
+}
+
 // Answers the Morsel server's tools (src/server.js) for this chat. `signal` aborts when the tool
 // call is cancelled.
 async function answer(message, signal) {
@@ -246,9 +349,29 @@ async function answer(message, signal) {
 	if (Object.hasOwn(operations, message.op)) {
 		return operations[message.op](message);
 	} else if (message.op === 'version') {
-		return morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal });
+		const latest = await morsels.newer(message.morsel, Number(message.version) || 0, { wait: message.wait === true, signal });
+		return typeof latest?.html === 'string' ? { ...latest, libraries: await sendLibraries(message.morsel, latest.html) } : latest;
 	} else if (message.op === 'fetch') {
 		return morselFetch(message, signal);
+	} else if (message.op === 'files') {
+		return morselFiles(message, signal);
+	} else if (message.op === 'file-changes') {
+		const caller = String(message.caller);
+		if (message.stop !== undefined) {
+			return { changes: [], watching: watches.stop(caller, message.stop === 'all' ? 'all' : [].concat(message.stop).map(String)) };
+		}
+		return watches.next(caller, { wait: message.wait === true, signal });
+	} else if (message.op === 'stop-watch') {
+		// From the Morsel's bar, so only its own watches; one that already ended is stopped.
+		const morsel = typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined;
+		const watch = watches.list().find(each => each.id === String(message.watch));
+		if (watch && (morsel !== undefined ? watch.morsel !== morsel : watch.morsel !== undefined || watch.caller !== String(message.caller))) {
+			throw new Error('Only a Morsel\'s own watches can be stopped from the Morsel.');
+		}
+		if (watch) {
+			watches.end(watch.id, STOPPED_BY_USER);
+		}
+		return {};
 	} else if (message.op === 'watch') {
 		const page = { caller: String(message.caller), morsel: typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined };
 		const version = typeof message.version === 'string' ? message.version : undefined;
@@ -260,7 +383,7 @@ async function answer(message, signal) {
 		if (typeof message.morsel !== 'string' || !message.morsel) {
 			throw new Error('Only a Morsel\'s own approvals can be revoked from the Morsel.');
 		}
-		await requests.revoke(String(message.approval), message.morsel);
+		await revokeApproval(String(message.approval), message.morsel);
 		return {};
 	} else if (message.op === 'activity') {
 		const morsel = typeof message.morsel === 'string' && message.morsel ? message.morsel : undefined;
@@ -394,7 +517,7 @@ function startPage() {
 						listCards().then(list => ({ morsels: list }), error => ({ morsels: [], morselsError: `Couldn't list the Morsels: ${error.message}` })),
 					]);
 					response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-					response.end(JSON.stringify({ ...state, ...cards, workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE }, build: { ...BUILD, folder: here } }));
+					response.end(JSON.stringify({ ...state, ...cards, watches: canvasWatches(), workspace: { label: workspace.label, none: workspace.key === NO_WORKSPACE }, build: { ...BUILD, folder: here } }));
 				} else if (parts.length === 2 && parts[0] === 'thumbnails' && (await morselList.list(await workspaceKey())).some(entry => entry.morsel === parts[1])) {
 					const picture = await morsels.thumbnail(parts[1]);
 					if (!picture) {
@@ -405,7 +528,10 @@ function startPage() {
 					response.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' });
 					response.end(image);
 				} else if (request.method === 'POST' && parts.length === 3 && parts[0] === 'grants' && parts[2] === 'revoke') {
-					await requests.revoke(parts[1]);
+					await revokeApproval(parts[1]);
+					response.writeHead(204).end();
+				} else if (request.method === 'POST' && parts.length === 3 && parts[0] === 'watches' && parts[2] === 'stop') {
+					watches.end(parts[1], STOPPED_BY_USER);
 					response.writeHead(204).end();
 				} else if (request.method === 'POST' && parts.length === 3 && parts[0] === 'list' && isMorselId(parts[1])) {
 					const [, id, action] = parts;
@@ -432,11 +558,11 @@ function startPage() {
 	return page;
 }
 
-const PAGES = ['morsels', 'approvals', 'help'];
+const PAGES = ['morsels', 'approvals', 'watching', 'help'];
 const canvas = createCanvas({
 	id: 'morsel',
 	displayName: 'Morsel',
-	description: 'Lists the Morsels used in this chat\'s workspace (kept ones and the most recently used) as cards with pictures and clone buttons, lists the remembered approvals for any Morsel that can apply in this workspace, with Revoke, and has help on how Morsels work. Each Morsel shows its own activity and approvals below it.',
+	description: 'Lists the Morsels used in this chat\'s workspace (kept ones and the most recently used) as cards with pictures and clone buttons, lists the remembered approvals for any Morsel that can apply in this workspace, with Revoke, lists the files and folders this chat\'s Morsels are watching, with Stop, and has help on how Morsels work. Each Morsel shows its own activity, approvals and watches below it.',
 	inputSchema: {
 		type: 'object',
 		properties: { page: { type: 'string', enum: PAGES, description: 'Page to show. Defaults to morsels.' } },
